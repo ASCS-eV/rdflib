@@ -181,7 +181,10 @@ class Context:
         # _alias maps NODE_KEY to list of aliases
         self._alias: dict[str, list[str]] = {}
         self._lookup: dict[tuple[str, Any, Defined | str, bool], Term] = {}
-        self._prefixes: dict[str, str] = {}
+        # The prefix names for each IRI, shortest, then least, first.
+        self._prefixes: dict[str, list[str]] = {}
+        # Whether _lookup and _prefixes are built from the current terms.
+        self._indexed = False
         self.active = False
         self.parent: Context | None = None
         self.propagate = True
@@ -244,8 +247,6 @@ class Context:
         ctx.doc_base = self.doc_base
         ctx._alias = {k: l[:] for k, l in self._alias.items()}  # noqa: E741
         ctx.terms = self.terms.copy()
-        ctx._lookup = self._lookup.copy()
-        ctx._prefixes = self._prefixes.copy()
         ctx._context_cache = self._context_cache
         ctx.load(source, override_protected=override_protected)
         # Context Processing Algorithm (section 4.1.2): the result is a clone
@@ -264,8 +265,7 @@ class Context:
         self.vocab = None
         self.terms = {}
         self._alias = {}
-        self._lookup = {}
-        self._prefixes = {}
+        self._indexed = False
         self.active = False
         self.propagate = True
 
@@ -398,18 +398,27 @@ class Context:
             protected,
         )
 
-        old = self.terms.get(name)
-        if old is not None:
-            # A redefined term no longer stands for its old IRI.
-            for key in [k for k, t in self._lookup.items() if t is old]:
-                del self._lookup[key]
-            if self._prefixes.get(old.id) == name:
-                del self._prefixes[old.id]
         self.terms[name] = term
-        self._lookup[_lookup_key(term)] = term
+        # A redefined term can hide or uncover another one, so the index is
+        # built again when it is next needed (by the serializer only).
+        self._indexed = False
 
-        if term.prefix is True:
-            self._prefixes[idref] = name
+    def _index(self) -> None:
+        """Build _lookup and _prefixes from the terms if they have changed."""
+        if self._indexed:
+            return
+        self._lookup = {}
+        self._prefixes = {}
+        # Of several terms that fit the same values, compaction takes the
+        # shortest, then the lexicographically least one, whatever their order
+        # in the context (Inverse Context Creation, JSON-LD 1.1 Processing
+        # Algorithms and API, section 4.3, step 3; for prefixes, IRI
+        # Compaction, section 6.2.2, step 7.3).
+        for term in sorted(self.terms.values(), key=_term_order):
+            self._lookup.setdefault(_lookup_key(term), term)
+            if term.prefix is True and term.id is not None:
+                self._prefixes.setdefault(term.id, []).append(term.name)
+        self._indexed = True
 
     def find_term(
         self,
@@ -419,6 +428,7 @@ class Context:
         language: str | None = None,
         reverse: bool = False,
     ):
+        self._index()
         lu = self._lookup
 
         if coercion is None:
@@ -512,11 +522,12 @@ class Context:
 
     def shrink_iri(self, iri: str) -> str:
         ns, name = split_iri(str(iri))
-        pfx = self._prefixes.get(ns)
-        if pfx:
+        self._index()
+        for pfx in self._prefixes.get(ns, ()):
             compact = f"{pfx}:{name}"
             # Like a name from to_symbol, a compact IRI is only right if it
-            # expands back to the IRI: the prefix may have been redefined.
+            # expands back to the IRI: the context can define it as a term
+            # (IRI Compaction, section 6.2.2, step 7.3).
             if self.expand(compact, use_vocab=False) == str(iri):
                 return compact
         value = str(iri)
@@ -562,9 +573,7 @@ class Context:
         candidates = []
         if ns == self.vocab:
             candidates.append(name)
-        pfx = self._prefixes.get(ns)
-        if pfx:
-            candidates.append(f"{pfx}:{name}")
+        candidates.extend(f"{pfx}:{name}" for pfx in self._prefixes.get(ns, ()))
         # A vocabulary-relative name or a compact IRI is only right if it
         # expands back to the IRI: the context can define it as a term for a
         # different IRI (IRI Compaction, JSON-LD 1.1 Processing Algorithms and
@@ -1069,6 +1078,11 @@ class Context:
         # container key.
         r.update({name: self._term_dict(term) for name, term in self.terms.items()})
         return r
+
+
+def _term_order(term: Term) -> tuple[int, str]:
+    """Order terms shortest name first, then lexicographically least."""
+    return len(term.name), term.name
 
 
 def _lookup_key(term: Term) -> tuple[str, Any, Defined | str, bool]:
