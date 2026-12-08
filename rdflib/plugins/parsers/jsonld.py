@@ -463,8 +463,18 @@ class Parser:
             # type error: Return value expected
             return  # type: ignore[return-value]
 
-        # type error: Incompatible types in assignment (expression has type "Optional[Context]", variable has type "Context")
-        context = context.get_context_for_type(node)  # type: ignore[assignment]
+        # The values of @type are read in the context before the contexts
+        # they select (Expansion Algorithm, section 5.1.2, steps 10 and
+        # 13.4.4.4).
+        type_context = (
+            context.parent if context.propagate is False else None
+        ) or context
+        context = context.get_context_for_type(node)
+        # The @reverse map is read like a node object inside: without the
+        # type-scoped contexts that do not propagate (step 7).
+        reverse_context = (
+            context.parent if context.propagate is False else None
+        ) or context
 
         id_val = context.get_id(node)
 
@@ -489,13 +499,23 @@ class Parser:
                     self._key_to_graph(
                         dataset,
                         graph,
-                        context,
+                        reverse_context,
                         subj,
                         rkey,
                         robj,
                         reverse=True,
                         default_graph=default_graph,
                     )
+            elif key in context.get_keys(TYPE):
+                self._key_to_graph(
+                    dataset,
+                    graph,
+                    type_context,
+                    subj,
+                    TYPE,
+                    obj,
+                    default_graph=default_graph,
+                )
             else:
                 self._key_to_graph(
                     dataset,
@@ -598,12 +618,13 @@ class Parser:
                     # NOTE: we've already captured subject
                     if nkey in context.get_keys(ID):
                         continue
-                    subcontext = context.get_context_for_type(obj)
-                    # type error: Argument 3 to "_key_to_graph" of "Parser" has incompatible type "Optional[Context]"; expected "Context"
+                    # The nested properties belong to the same node, so they
+                    # are read in its context (Expansion Algorithm, section
+                    # 5.1.2, step 14.2.2).
                     self._key_to_graph(
                         dataset,
                         graph,
-                        subcontext,  # type: ignore[arg-type]
+                        context,
                         subj,
                         nkey,
                         nobj,
