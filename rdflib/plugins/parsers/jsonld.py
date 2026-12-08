@@ -496,11 +496,10 @@ class Parser:
             for lang, values in obj.items():
                 if not isinstance(values, list):
                     values = [values]
-                if lang in context.get_keys(NONE):
-                    obj_nodes += values
-                else:
-                    for v in values:
-                        obj_nodes.append((v, lang))
+                # @none values are value objects without a language, so neither
+                # the default language nor @id/@vocab coercion applies to them.
+                tag = None if lang in context.get_keys(NONE) else lang
+                obj_nodes += [(v, tag) for v in values]
             return obj_nodes
 
         v11 = context.version >= 1.1

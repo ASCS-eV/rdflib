@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from rdflib import RDF, BNode, Dataset, Literal, Namespace
+from rdflib import RDF, BNode, Dataset, Graph, Literal, Namespace
 from rdflib.graph import DATASET_DEFAULT_GRAPH_ID as DEFAULT
 
 EX = Namespace("http://example.org/")
@@ -150,4 +150,45 @@ def test_graph_index_array_items_have_separate_graphs(
         (EX.team, EX.graphsByIndex, bob_graph, DEFAULT),
         (EX.alice, EX.name, Literal("Alice"), alice_graph),
         (EX.bob, EX.name, Literal("Bob"), bob_graph),
+    }
+
+
+@pytest.mark.parametrize(
+    ["term", "context", "none_key"],
+    [
+        pytest.param({}, {}, "@none", id="no-language"),
+        pytest.param({}, {"@language": "fr"}, "@none", id="default-language"),
+        pytest.param({"@language": "fr"}, {}, "@none", id="term-language"),
+        pytest.param({}, {"@language": "fr"}, "none", id="aliased-none"),
+        pytest.param(
+            {"@container": ["@language", "@set"]},
+            {"@language": "fr"},
+            "@none",
+            id="language-set-container",
+        ),
+        pytest.param({"@type": "@id"}, {}, "@none", id="type-id"),
+        pytest.param({"@type": "@vocab"}, {}, "@none", id="type-vocab"),
+    ],
+)
+def test_language_map_none_entry_has_no_language(
+    term: dict[str, Any], context: dict[str, Any], none_key: str
+) -> None:
+    # JSON-LD 1.1 API, Expansion Algorithm step 13.7.4.2.4: an @none entry of
+    # a language map becomes a value object without @language.
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "@vocab": "http://example.org/",
+            "ex": "http://example.org/",
+            "none": "@none",
+            "p": {"@id": "ex:p", "@container": "@language", **term},
+            **context,
+        },
+        "@id": "ex:s",
+        "p": {none_key: ["x", None], "de": "y"},
+    }
+    g = Graph().parse(data=json.dumps(data), format="json-ld")
+    assert set(g) == {
+        (EX.s, EX.p, Literal("x")),
+        (EX.s, EX.p, Literal("y", lang="de")),
     }
