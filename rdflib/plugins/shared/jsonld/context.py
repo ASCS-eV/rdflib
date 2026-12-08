@@ -129,8 +129,8 @@ class Context:
         self._lookup: dict[tuple[str, Any, Defined | str, bool], Term] = {}
         self._prefixes: dict[str, str] = {}
         self.active = False
-        self.parent: Context | None = None
-        self.propagate = True
+        # The previous context of JSON-LD 1.1, which a new node object reverts to.
+        self.previous: Context | None = None
         self._context_cache: dict[str, Any] = {}
         if source:
             self.load(source)
@@ -161,18 +161,12 @@ class Context:
             and norm_url(self._base, "/") == self._basedomain + "/"
         )
 
-    def subcontext(self, source: Any, propagate: bool = True) -> Context:
-        # IMPROVE: to optimize, implement SubContext with parent fallback support
-        parent = self.parent if self.propagate is False else self
-        # type error: Item "None" of "Optional[Context]" has no attribute "_subcontext"
-        return parent._subcontext(source, propagate)  # type: ignore[union-attr]
-
-    def _subcontext(
-        self, source: Any, propagate: bool, override_protected: bool = False
+    def subcontext(
+        self, source: Any, propagate: bool = True, override_protected: bool = False
     ) -> Context:
+        # IMPROVE: to optimize, implement SubContext with parent fallback support
         ctx = Context(version=self.version)
-        ctx.propagate = propagate
-        ctx.parent = self
+        ctx.previous = self.previous
         ctx.language = self.language
         ctx.vocab = self.vocab
         ctx.base = self.base
@@ -182,7 +176,19 @@ class Context:
         ctx._lookup = self._lookup.copy()
         ctx._prefixes = self._prefixes.copy()
         ctx._context_cache = self._context_cache
-        ctx.load(source, override_protected=override_protected)
+        sources = ctx.load(source, override_protected=override_protected)
+        # Context Processing reads @propagate from a local context map (step 2).
+        # The contexts of an array share one value (JSON-LD 1.1, section 4.1.9),
+        # so the first decides. A remote context is processed by a recursive
+        # call, after step 3 has set any previous context, so it can only turn
+        # propagation off.
+        url, first = sources[0] if sources else (None, None)
+        value = first.get(PROPAGATE) if isinstance(first, dict) else None
+        if isinstance(value, bool):
+            propagate = value if url is None else propagate and value
+        if not propagate:
+            # Kept across a null context, which clears it otherwise.
+            ctx.previous = self.previous or self
         return ctx
 
     def _clear(self) -> None:
@@ -193,17 +199,15 @@ class Context:
         self._lookup = {}
         self._prefixes = {}
         self.active = False
-        self.propagate = True
+        self.previous = None
 
     def get_context_for_term(self, term: Term | None) -> Context:
         if term and term.context is not UNDEF:
             # A property-scoped context may redefine protected terms.
-            return self._subcontext(
-                term.context, propagate=True, override_protected=True
-            )
+            return self.subcontext(term.context, override_protected=True)
         return self
 
-    def get_context_for_type(self, node: Any) -> Context | None:
+    def get_context_for_type(self, node: Any) -> Context:
         if self.version >= 1.1:
             rtype = self.get_type(node) if isinstance(node, dict) else None
             if not isinstance(rtype, list):
@@ -220,11 +224,9 @@ class Context:
                     break
 
             if typeterm and typeterm.context:
-                subcontext = self.subcontext(typeterm.context, propagate=False)
-                if subcontext:
-                    return subcontext
+                return self.subcontext(typeterm.context, propagate=False)
 
-        return self.parent if self.propagate is False else self
+        return self
 
     def get_id(self, obj: dict[str, Any]) -> Any:
         return self._get(obj, ID)
@@ -490,7 +492,8 @@ class Context:
         base: str | None = None,
         referenced_contexts: set[Any] | None = None,
         override_protected: bool = False,
-    ):
+    ) -> list[tuple[str | None, dict[str, Any] | str | None]]:
+        """Load `source` and return the resolved contexts, with their URLs."""
         self.active = True
         sources: list[tuple[str | None, dict[str, Any] | str | None]] = []
         # "Union[list[Union[dict[str, Any], str]], list[dict[str, Any]], list[str]]" : expression
@@ -509,6 +512,7 @@ class Context:
                     referenced_contexts,
                     override_protected,
                 )
+        return sources
 
     def _accept_term(self, key: str) -> bool:
         if self.version < 1.1:
@@ -618,10 +622,8 @@ class Context:
         protected = source.get(PROTECTED, False)
 
         for key, value in source.items():
-            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE}:
+            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE, PROPAGATE}:
                 continue
-            elif key == PROPAGATE and isinstance(value, bool):
-                self.propagate = value
             elif key == LANG:
                 self.language = value
             else:

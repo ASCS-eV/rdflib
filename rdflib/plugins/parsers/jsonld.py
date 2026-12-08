@@ -298,10 +298,22 @@ class Parser:
         context: Context,
         node: Any,
         topcontext: bool = False,
+        term: Term | None = None,
+        parent_context: Context | None = None,
     ) -> Optional[Node]:
+        # context has the property-scoped context of term applied; parent_context
+        # is the context of the node holding term, context itself if not given.
         if not isinstance(node, dict) or context.get_value(node):
             # type error: Return value expected
             return  # type: ignore[return-value]
+
+        # Expansion steps 7 and 8: a node object reverts a context that does not
+        # propagate, then applies the property-scoped context of its property.
+        parent_context = parent_context or context
+        if parent_context.previous and not (
+            len(node) == 1 and next(iter(node)) in parent_context.get_keys(ID)
+        ):
+            context = parent_context.previous.get_context_for_term(term)
 
         if CONTEXT in node and not topcontext:
             local_context = node[CONTEXT]
@@ -310,8 +322,7 @@ class Parser:
             else:
                 context = Context(base=context.doc_base)
 
-        # type error: Incompatible types in assignment (expression has type "Optional[Context]", variable has type "Context")
-        context = context.get_context_for_type(node)  # type: ignore[assignment]
+        context = context.get_context_for_type(node)
 
         id_val = context.get_id(node)
 
@@ -441,12 +452,12 @@ class Parser:
                     if nkey in context.get_keys(ID):
                         continue
                     subcontext = context.get_context_for_type(obj)
-                    # type error: Argument 3 to "_key_to_graph" of "Parser" has incompatible type "Optional[Context]"; expected "Context"
-                    self._key_to_graph(dataset, graph, subcontext, subj, nkey, nobj)  # type: ignore[arg-type]
+                    self._key_to_graph(dataset, graph, subcontext, subj, nkey, nobj)
             return
 
         pred_uri = term.id if term else context.expand(key)
 
+        parent_context = context
         context = context.get_context_for_term(term)
 
         # Flatten deep nested lists
@@ -483,7 +494,9 @@ class Parser:
             pred = URIRef(pred_uri)
 
         for obj_node in obj_nodes:
-            obj = self._to_object(dataset, graph, context, term, obj_node)
+            obj = self._to_object(
+                dataset, graph, context, parent_context, term, obj_node
+            )
             if obj is None:
                 continue
             if reverse:
@@ -602,10 +615,13 @@ class Parser:
         dataset: Graph,
         graph: Graph,
         context: Context,
+        parent_context: Context,
         term: Term | None,
         node: Any,
         inlist: bool = False,
     ) -> Optional[Node]:
+        # A value is read in context, the property-scoped context. A node object
+        # gets parent_context, the context of the node holding the property.
         if isinstance(node, tuple):
             value, lang = node
             if value is None:
@@ -622,7 +638,9 @@ class Parser:
                 if inlist and not self.allow_lists_of_lists:
                     # type error: Return value expected
                     return  # type: ignore[return-value]
-                listref = self._add_list(dataset, graph, context, term, node_list)
+                listref = self._add_list(
+                    dataset, graph, context, parent_context, term, node_list
+                )
                 if listref:
                     return listref
 
@@ -675,7 +693,9 @@ class Parser:
             else:
                 return Literal(value)
         else:
-            return self._add_to_graph(dataset, graph, context, node)
+            return self._add_to_graph(
+                dataset, graph, context, node, term=term, parent_context=parent_context
+            )
 
     def _to_rdf_id(self, context: Context, id_val: str) -> IdentifiedNode | None:
         bid = self._get_bnodeid(id_val)
@@ -707,6 +727,7 @@ class Parser:
         dataset: Graph,
         graph: Graph,
         context: Context,
+        parent_context: Context,
         term: Term | None,
         node_list: Any,
     ) -> IdentifiedNode:
@@ -729,7 +750,9 @@ class Parser:
                 graph.add((subj, RDF.rest, rest))
                 subj = rest
 
-            obj = self._to_object(dataset, graph, context, term, node, inlist=True)
+            obj = self._to_object(
+                dataset, graph, context, parent_context, term, node, inlist=True
+            )
 
             if obj is None:
                 continue

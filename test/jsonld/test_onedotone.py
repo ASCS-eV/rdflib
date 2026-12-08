@@ -48,8 +48,6 @@ known_bugs: tuple[str, ...] = (
     "toRdf/c013-in",
     # Type with @context of null should fall back to @vocab (I think), not baseuri
     "toRdf/c014-in",
-    # <http://example/typed-base#subject-reference-id> != <http://example/base-base#subject-reference-id>
-    "toRdf/c015-in",
     # context null clears vocab from parent context?
     "toRdf/c018-in",
     # TODO: Bug with resolving relative context url from top-level context which is not doc_root
@@ -118,8 +116,6 @@ known_bugs: tuple[str, ...] = (
     # Investigate property issues:
     "toRdf/pr38-in",
     "toRdf/pr39-in",
-    # Property scope with @propagate not working
-    "toRdf/so06-in",
     # Expand string as value gives wrong number representation
     "toRdf/tn02-in",
     # TODO: Rdflib should silently reject bad predicate URIs
