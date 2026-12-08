@@ -25,7 +25,10 @@ from rdflib.namespace import RDF
 from .errors import (
     CYCLIC_IRI_MAPPING,
     INVALID_CONTEXT_ENTRY,
+    INVALID_PREFIX_VALUE,
     INVALID_REMOTE_CONTEXT,
+    INVALID_TERM_DEFINITION,
+    INVALID_TYPE_MAPPING,
     RECURSIVE_CONTEXT_INCLUSION,
 )
 from .keys import (
@@ -38,6 +41,7 @@ from .keys import (
     INCLUDED,
     INDEX,
     JSON,
+    KEYWORDS,
     LANG,
     LIST,
     NEST,
@@ -55,6 +59,9 @@ from .keys import (
 from .util import _SCHEME, norm_url, source_to_json, split_iri
 
 NODE_KEYS = {GRAPH, ID, INCLUDED, JSON, LIST, NEST, NONE, REV, SET, TYPE, VALUE, LANG}
+
+# The keywords a term definition's @type may be (Create Term Definition, 12.4).
+_TYPE_KEYWORDS = (ID, JSON, NONE, VOCAB)
 
 
 # Following PEP 484, we define the UNDEF as an Enum member
@@ -701,6 +708,10 @@ class Context:
         protected: bool = False,
         override_protected: bool = False,
     ) -> None:
+        # A keyword-shaped name is ignored before its definition is checked
+        # (Create Term Definition, step 5).
+        if not self._accept_term(name):
+            return
         idref = None
         if isinstance(dfn, dict):
             # term = self._create_term(source, key, value)
@@ -708,8 +719,15 @@ class Context:
             protected = dfn.get(PROTECTED, protected)
 
             coercion = dfn.get(TYPE, UNDEF)
-            if coercion and coercion not in (ID, TYPE, VOCAB):
+            if coercion not in (UNDEF, None, *_TYPE_KEYWORDS):
+                # Create Term Definition, step 12: any other type must expand
+                # to an IRI. A keyword-shaped one expands to null (IRI
+                # Expansion, step 2), not to an IRI relative to @vocab.
+                if not isinstance(coercion, str) or _KEYWORD_FORM.fullmatch(coercion):
+                    raise INVALID_TYPE_MAPPING
                 coercion = self._expand_term_iri(source, name, coercion)
+                if coercion not in _TYPE_KEYWORDS and not _SCHEME.match(coercion or ""):
+                    raise INVALID_TYPE_MAPPING
 
             idref = rev or dfn.get(ID, UNDEF)
             if idref == TYPE:
@@ -725,6 +743,17 @@ class Context:
                 idref = self._expand_term_iri(source, name, name, term_name=True)
             elif self.vocab:
                 idref = self.vocab + name
+
+            # Create Term Definition, steps 25.1 to 25.3; a reverse term
+            # returns before them (step 13.7).
+            if PREFIX in dfn and not rev:
+                if not _may_be_prefix(name):
+                    raise INVALID_TERM_DEFINITION
+                if not isinstance(dfn[PREFIX], bool):
+                    raise INVALID_PREFIX_VALUE
+                # An @id of "@type" is rdf:type by now.
+                if dfn[PREFIX] and (idref in KEYWORDS or dfn.get(ID) in KEYWORDS):
+                    raise INVALID_TERM_DEFINITION
 
             context = dfn.get(CONTEXT, UNDEF)
 
