@@ -847,6 +847,75 @@ def test_null_type_to_dict(base: str | None) -> None:
     assert ctx.to_dict()["term"] == source["term"]
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"@vocab": f"{EG}"},
+        {"a": f"{EG.p}", "b": f"{EG.p}"},
+        {
+            "a": {"@id": f"{EG.p}", "@container": ["@index", "@set"]},
+            "b": {"@id": f"{EG.p}", "@container": "@set"},
+        },
+        {
+            "@vocab": f"{EG}vocab#",
+            "@base": f"{EG}doc",
+            "@language": "en",
+            "eg": f"{EG}",
+            "id": "@id",
+            "name": f"{EG.name}",
+            "label": {"@id": f"{EG.name}", "@language": "de"},
+            "names": {"@id": f"{EG.name}", "@container": "@set"},
+            "knows": {"@id": f"{EG.knows}", "@type": "@id"},
+            "knownBy": {"@reverse": f"{EG.knows}"},
+            "ignored": None,
+            "rel": {"@type": "eg:T"},
+        },
+    ],
+    ids=["vocab", "same-iri", "same-iri-set", "mixed"],
+)
+def test_to_dict_round_trip(source: dict[str, Any]) -> None:
+    """A context read back from its to_dict has the same terms, vocab and base."""
+    ctx = Context(source)
+    result = Context(ctx.to_dict())
+
+    assert result.terms == ctx.terms
+    assert result.vocab == ctx.vocab
+    assert result.base == ctx.base
+    assert result.language == ctx.language
+
+
+def test_to_dict_redefined_term() -> None:
+    """A term redefined by a later context is written with its new definition."""
+    ctx = Context([{"a": f"{EG.p}"}, {"a": f"{EG.q}", "b": f"{EG.q}"}])
+
+    assert ctx.to_dict() == {"a": f"{EG.q}", "b": f"{EG.q}"}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        [{"a": f"{EG.p}"}, {"a": f"{EG.q}"}],
+        [{"a": f"{EG.p}"}, {"a": f"{EG.q}", "b": f"{EG.q}"}],
+        [
+            {"a": f"{EG.p}"},
+            {"a": {"@id": f"{EG.p}", "@container": "@index"}},
+            {"a": f"{EG.p}"},
+        ],
+    ],
+    ids=["other-iri", "other-iri-shared", "container-and-back"],
+)
+def test_a_redefined_term_is_not_used_for_its_old_definition(
+    source: list[Any],
+) -> None:
+    g = Graph()
+    g.add((URIRef("urn:s"), EG.p, EG.o))
+    ctx = Context(source)
+
+    data = g.serialize(format="json-ld", context=ctx)
+
+    assert isomorphic(Graph().parse(data=data, format="json-ld"), g)
+
+
 def test_undef_is_falsy() -> None:
     assert not UNDEF
 
