@@ -127,7 +127,10 @@ _ExpandedTermDict = TypedDict(
         "@container": _ContainerType,
         "@language": str | None,
         "@reverse": str,
+        "@index": str,
         "@context": Any,
+        "@protected": bool,
+        "@nest": str,
         "@prefix": bool,
     },
     total=False,
@@ -173,6 +176,8 @@ class Context:
         version: float | None = 1.1,
     ):
         self.version: float = version or 1.1
+        # Whether a source context had @version, which to_dict then writes.
+        self._version_entry = False
         self.language: Optional[str] = None
         self.vocab: str | None = None
         self._base: str | None
@@ -243,6 +248,7 @@ class Context:
         self, source: Any, propagate: bool, override_protected: bool = False
     ) -> Context:
         ctx = Context(version=self.version)
+        ctx._version_entry = self._version_entry
         ctx.propagate = propagate
         ctx.parent = self
         ctx.language = self.language
@@ -364,6 +370,7 @@ class Context:
         prefix: bool | None = None,
         protected: bool = False,
         override_protected: bool = False,
+        nest: str | Defined = UNDEF,
     ):
         if prefix is None:
             prefix = _is_simple_prefix(name, idref)
@@ -400,6 +407,7 @@ class Context:
             context,
             prefix,
             protected,
+            nest,
         )
 
         self.terms[name] = term
@@ -737,6 +745,7 @@ class Context:
             source = {**imported[CONTEXT], **source}
 
         self.version = source.get(VERSION, self.version)
+        self._version_entry = self._version_entry or VERSION in source
         # @base goes first, since a relative @vocab can depend on it.
         if BASE in source and not source_url and not imports:
             self.base = source[BASE]
@@ -860,6 +869,7 @@ class Context:
                 self.version >= 1.1 and dfn.get(PREFIX) is True,
                 protected=protected,
                 override_protected=override_protected,
+                nest=dfn.get(NEST, UNDEF),
             )
         else:
             if isinstance(dfn, str):
@@ -1042,40 +1052,68 @@ class Context:
                     term = self.vocab + key if self.vocab else None
         return term
 
-    def _term_dict(self, term: Term) -> _TermSerialization:
+    def _term_dict(self, term: Term, protected: bool = False) -> _TermSerialization:
         """
         Converts a Term object into a term definition suitable for JSON-LD
         (§9.15, §9.15.1).
 
         If the term only has an ID, a simple term definition (the bare IRI) is
-        returned instead of an expanded term definition.
+        returned instead of an expanded term definition. With `protected`,
+        the context is written as protected, so the term isn't marked itself.
         """
         tdict: _ExpandedTermDict = {}
         if term.type is None:
             tdict["@type"] = None
         elif term.type != UNDEF:
-            tdict["@type"] = self.shrink_iri(term.type)
+            # A type mapping is expanded like a property, never against the
+            # base IRI (Create Term Definition, step 14.2, and IRI Expansion,
+            # step 4: a term of that name is used before a prefix), so it is a
+            # compact IRI that expands back to it, or else the full IRI.
+            tdict["@type"] = self._compact_iri(term.type, use_vocab=True) or term.type
         if term.container:
             container = list(term.container)
             tdict["@container"] = container[0] if len(container) == 1 else container
         if term.language != UNDEF:
             tdict["@language"] = term.language
+        if isinstance(term.index, str):
+            tdict["@index"] = term.index
         if term.context is not UNDEF:
-            tdict["@context"] = term.context
+            scoped = term.context
+            if self.doc_base:
+                # rdflib loads a relative scoped-context URL against doc_base.
+                items = [
+                    urljoin(self.doc_base, c) if isinstance(c, str) else c
+                    for c in (scoped if isinstance(scoped, list) else [scoped])
+                ]
+                scoped = items if isinstance(scoped, list) else items[0]
+            tdict["@context"] = scoped
+        # The @type entry keeps its own: it may not be an empty map (step 4).
+        if term.protected and (not protected or term.name == TYPE):
+            tdict["@protected"] = True
+        elif term.name == TYPE and not tdict:
+            tdict["@protected"] = False
+        if term.nest is not UNDEF:
+            tdict["@nest"] = term.nest
         # @reverse cannot be null (§9.15.1), so a null id is always written as @id
         if term.reverse and term.id is not None:
             tdict["@reverse"] = term.id
-        else:
+        elif term.name != TYPE and term.id is not UNDEF:
+            # The @type entry has no IRI mapping, and a term read without one
+            # is written without one.
             tdict["@id"] = term.id
-        if tdict.keys() == {"@id"} and term.prefix == _is_simple_prefix(
-            term.name, term.id
+        # A string is a prefix if simple_prefix, an expanded definition only
+        # with "@prefix": true (Create Term Definition, steps 14.2.5 and 25),
+        # and JSON-LD 1.0 has no @prefix.
+        simple_prefix = _is_simple_prefix(term.name, term.id)
+        if (
+            self.version >= 1.1
+            and term.prefix
+            and (not simple_prefix or tdict.keys() != {"@id"})
         ):
+            tdict["@prefix"] = True
+        if tdict.keys() == {"@id"} and "@id" in tdict and term.prefix == simple_prefix:
             # Return a simplified representation if the term only has an ID
             return tdict["@id"]
-        # Only "@prefix": true makes an expanded term definition a prefix
-        # (Create Term Definition, step 25).
-        if term.prefix:
-            tdict["@prefix"] = True
         return tdict
 
     def to_dict(self) -> dict[str, Any]:
@@ -1086,16 +1124,31 @@ class Context:
         Returns:
             a dictionary representation of the context.
         """
-        r: dict[str, _TermSerialization] = {}
+        r: dict[str, Any] = {}
+        if self._version_entry:
+            r[VERSION] = self.version
         if self.base:
             r[BASE] = self.base
         if self.vocab is not None:
             r[VOCAB] = self.vocab
         if self.language:
             r[LANG] = self.language
+        if not self.propagate:
+            r[PROPAGATE] = False
+        # Protecting the context, not each term, keeps simple term definitions
+        # simple: rdflib reads an expanded "@id": "@type" as rdf:type, not as
+        # an alias.
+        protected = bool(self.terms) and all(t.protected for t in self.terms.values())
+        if protected:
+            r[PROTECTED] = True
         # From terms, not _lookup: that index keeps one term per IRI and
         # container key.
-        r.update({name: self._term_dict(term) for name, term in self.terms.items()})
+        r.update(
+            {
+                name: self._term_dict(term, protected)
+                for name, term in self.terms.items()
+            }
+        )
         return r
 
 
@@ -1163,3 +1216,7 @@ class Term(NamedTuple):
     #: redefine it unless the new definition is identical.
     #: See https://www.w3.org/TR/json-ld11/#protected-term-definitions (§4.1.11)
     protected: bool = False
+    #: The property this term's values are nested under when compacting:
+    #: @nest or a term aliasing it.
+    #: See https://www.w3.org/TR/json-ld11/#property-nesting (§4.4)
+    nest: str | Defined = UNDEF
