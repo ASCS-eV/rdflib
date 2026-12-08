@@ -326,7 +326,7 @@ JSON-LD 1.1 too, so that a context RDFLib writes can also be read with
 `version=1.0`, where step 19.2 allows no array. Code that reads the output of
 `to_dict()` should accept both forms, as JSON-LD does.
 
-## JSON-LD `@graph` containers
+## JSON-LD `@graph` containers and graph objects
 
 The JSON-LD parser now puts each value of a term with `"@container": "@graph"`
 in its own blank-node named graph, as [JSON-LD 1.1 Processing Algorithms and
@@ -344,3 +344,20 @@ the proof's properties in the `Graph` finds none. Parse into a
 `Dataset.graph(name)` with the property's object to read one value's graph.
 `Dataset(default_union=True)` also shows the union of the graphs, so the
 nodes stay visible there.
+
+The same now holds for a graph object without `@id`, a map with only
+`@graph` (and `@index` or `@context`) as its entries, wherever it is not the
+whole top-level document: as a property value, inside another graph or
+`@graph` container value, or as an item of a top-level array. A top-level map
+with entries besides `@graph`, such as `@type` or a property, is a node too,
+and its `@graph` is the named graph of that node. Each such graph is named
+by a new blank node, as [JSON-LD 1.1, Graph
+Objects](https://www.w3.org/TR/json-ld11/#graph-objects) says; RDFLib 7 put
+its nodes in the enclosing graph. A top-level map whose only entry besides
+`@context` is `@graph` still holds the default graph.
+
+For example, a top-level array of documents that each have only
+`@context` and `@graph`, such as
+`[{"@context": {...}, "@graph": [...]}]`, now parses to an empty plain
+`Graph`: each array item is a graph object with its own blank-node graph.
+Parse it into a `Dataset` to keep its nodes.
