@@ -44,7 +44,15 @@ import rdflib.parser
 from rdflib.graph import Dataset, Graph
 from rdflib.namespace import RDF, XSD
 from rdflib.parser import InputSource, URLInputSource
-from rdflib.term import BNode, IdentifiedNode, Literal, Node, URIRef, _float_lexical
+from rdflib.term import (
+    BNode,
+    IdentifiedNode,
+    Literal,
+    Node,
+    URIRef,
+    _float_lexical,
+    _is_valid_langtag,
+)
 
 from ..shared.jsonld.context import _KEYWORD_FORM, NODE_KEYS, UNDEF, Context, Term
 from ..shared.jsonld.errors import INVALID_TYPED_VALUE
@@ -220,6 +228,20 @@ def _json_lexical(value: Any) -> str:
         else:
             parts.append(json.dumps(item, ensure_ascii=False))
     return "".join(parts)
+
+
+def _lang_literal(value: Any, lang: str | None) -> Literal | None:
+    """Return the literal for a string and its language, or `None` to drop it.
+
+    A value with a language tag that is not well-formed gives no triple, per
+    https://www.w3.org/TR/json-ld11-api/#object-to-rdf-conversion step 7.
+    """
+    if lang and not _is_valid_langtag(lang):
+        warnings.warn(
+            f"Ignoring a JSON-LD value with the ill-formed language tag {lang!r}"
+        )
+        return None
+    return Literal(value, lang=lang)
 
 
 class _ContextAwareGraph(Graph):
@@ -781,10 +803,7 @@ class Parser:
             if value is None:
                 # type error: Return value expected
                 return  # type: ignore[return-value]
-            if lang and " " in lang:
-                # type error: Return value expected
-                return  # type: ignore[return-value]
-            return Literal(value, lang=lang)
+            return _lang_literal(value, lang)
 
         coerced = False  # a value of a term with a type mapping
         if isinstance(node, dict):
@@ -817,12 +836,14 @@ class Parser:
                     return  # type: ignore[return-value]
                 if isinstance(node, (int, float)) and not isinstance(node, bool):
                     return _number_literal(node)
+                if isinstance(node, bool):  # Value Expansion step 5: strings only
+                    return Literal(node)
 
                 if term and not term.type and term.language is not UNDEF:
                     lang = term.language
                 else:
                     lang = context.language
-                return Literal(node, lang=lang)
+                return _lang_literal(node, lang)
 
         lang = context.get_language(node)
         datatype = None if lang else context.get_type(node)
@@ -866,10 +887,7 @@ class Parser:
                 if datatype is not None and not _SCHEME.match(datatype):
                     raise INVALID_TYPED_VALUE
             if lang:
-                if " " in lang:
-                    # type error: Return value expected
-                    return  # type: ignore[return-value]
-                return Literal(value, lang=lang)
+                return _lang_literal(value, lang)
             elif datatype:
                 return _typed_literal(value, datatype)
             elif isinstance(value, (int, float)) and not isinstance(value, bool):
