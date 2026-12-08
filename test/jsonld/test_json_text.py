@@ -25,27 +25,6 @@ from rdflib.plugins.shared.jsonld import util
 
 EX = Namespace("http://example.org/")
 
-JSON_WRITERS = [
-    pytest.param(
-        True,
-        id="orjson",
-        marks=pytest.mark.skipif(not util._HAS_ORJSON, reason="needs orjson"),
-    ),
-    pytest.param(False, id="json"),
-]
-
-
-@pytest.fixture(params=JSON_WRITERS)
-def json_writer(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Write rdf:JSON literals with orjson or with the json module.
-
-    JSON text is always read with the json module, so only this writer
-    depends on orjson.
-    """
-    monkeypatch.setattr(jsonld_parser, "_HAS_ORJSON", request.param)
-
 
 def _doc(value: str) -> str:
     return '{"@id": "%s", "%s": %s}' % (EX.s, EX.p, value)
@@ -97,10 +76,9 @@ def test_a_script_element_keeps_a_large_integer() -> None:
     assert parser.get_json() == [{"n": 18446744073709551617}]
 
 
-@pytest.mark.usefixtures("json_writer")
 @pytest.mark.parametrize("as_dict", [False, True], ids=["text", "dict"])
 def test_a_json_literal_takes_a_large_integer(as_dict: bool) -> None:
-    """The JSON value is kept; its canonical form (RFC 8785) is not tested."""
+    """JSON.parse reads the integer as a double, so the literal holds that."""
     text = _doc('{"@value": {"n": 18446744073709551617}, "@type": "@json"}')
     g = Graph()
     if as_dict:
@@ -110,8 +88,7 @@ def test_a_json_literal_takes_a_large_integer(as_dict: bool) -> None:
 
     (parsed,) = g.objects()
     assert isinstance(parsed, Literal)
-    assert parsed.datatype == RDF.JSON
-    assert json.loads(str(parsed), parse_int=float) == {"n": 18446744073709551617.0}
+    assert parsed == Literal('{"n":18446744073709552000}', datatype=RDF.JSON)
 
 
 @pytest.mark.parametrize("as_bytes", [False, True], ids=["str", "bytes"])
@@ -131,7 +108,6 @@ def test_a_number_json_ld_cant_hold_is_rejected(number: str, as_bytes: bool) -> 
         _parse(number, as_bytes)
 
 
-@pytest.mark.usefixtures("json_writer")
 @pytest.mark.parametrize(
     "number", ["1e400", "1" + "0" * 400], ids=["double", "integer"]
 )

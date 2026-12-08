@@ -110,11 +110,19 @@ the same RDF either way:
 - An integer outside 64 bits keeps all its digits, as it did without orjson.
   With orjson it was read as a float, so `999999999999999999999` became the
   double `1e+21` and `-9223372036854775809` the integer
-  `-9223372036854775808`.
+  `-9223372036854775808`. In the text of an `"@type": "@json"` value, numbers
+  are written as ECMAScript writes them ([JSON-LD 1.1, section
+  10.2](https://www.w3.org/TR/json-ld11/#the-rdf-json-datatype)), so such an
+  integer is rounded to the nearest double there, as in pyld:
+  `18446744073709551617` gives `18446744073709552000`.
 - `NaN`, `Infinity`, `-Infinity` and a number beyond the double range, such as
   `1e400` or an integer of 400 digits, raise `ValueError`, as they did with
   orjson. Without orjson they were read as the doubles `NaN`, `INF` and
-  `-INF`.
+  `-INF`. Such a number in an `"@type": "@json"` value raises `ValueError` too,
+  also when it comes from a Python object passed to the parser, where RDFLib 7
+  wrote `NaN`, `Infinity`, `null` or all the digits of an integer. As a plain
+  value in such a Python object, it still gives the double `INF`, `-INF` or
+  `NaN`.
 - Text that is not valid JSON, or not UTF-8 unless the caller gives another
   encoding, raises the `json` module's errors, such as `json.JSONDecodeError`
   or `UnicodeDecodeError`, also when orjson is installed.
