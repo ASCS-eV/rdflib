@@ -12,6 +12,7 @@ import pytest
 
 from rdflib import RDF, BNode, Dataset, Graph, Literal, Namespace
 from rdflib.graph import DATASET_DEFAULT_GRAPH_ID as DEFAULT
+from rdflib.term import Node
 
 EX = Namespace("http://example.org/")
 
@@ -168,6 +169,7 @@ def test_graph_index_array_items_have_separate_graphs(
         ),
         pytest.param({"@type": "@id"}, {}, "@none", id="type-id"),
         pytest.param({"@type": "@vocab"}, {}, "@none", id="type-vocab"),
+        pytest.param({"@type": "ex:dt"}, {}, "@none", id="type-datatype"),
     ],
 )
 def test_language_map_none_entry_has_no_language(
@@ -192,3 +194,33 @@ def test_language_map_none_entry_has_no_language(
         (EX.s, EX.p, Literal("x")),
         (EX.s, EX.p, Literal("y", lang="de")),
     }
+
+
+@pytest.mark.parametrize(
+    ["value", "expected"],
+    [
+        pytest.param({"@id": "ex:o"}, EX.o, id="node-object"),
+        pytest.param(
+            {"@value": "x", "@language": "en"},
+            Literal("x", lang="en"),
+            id="value-object",
+        ),
+        pytest.param([["x"]], Literal("x"), id="nested-array"),
+    ],
+)
+def test_language_map_none_entry_keeps_non_string_items(
+    value: Any, expected: Node
+) -> None:
+    # Such items are invalid (step 13.7.4.2.2) but are not rejected; they keep
+    # being expanded as before.
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "ex": "http://example.org/",
+            "p": {"@id": "ex:p", "@container": "@language"},
+        },
+        "@id": "ex:s",
+        "p": {"@none": value},
+    }
+    g = Graph().parse(data=json.dumps(data), format="json-ld")
+    assert set(g) == {(EX.s, EX.p, expected)}
