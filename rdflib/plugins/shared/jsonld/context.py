@@ -398,13 +398,13 @@ class Context:
             protected,
         )
 
-        # A redefined term no longer stands for its old IRI.
         old = self.terms.get(name)
         if old is not None:
-            old_key = _lookup_key(old)
-            if self._lookup.get(old_key) is old:
-                del self._lookup[old_key]
-
+            # A redefined term no longer stands for its old IRI.
+            for key in [k for k, t in self._lookup.items() if t is old]:
+                del self._lookup[key]
+            if self._prefixes.get(old.id) == name:
+                del self._prefixes[old.id]
         self.terms[name] = term
         self._lookup[_lookup_key(term)] = term
 
@@ -1058,12 +1058,16 @@ class Context:
         Returns:
             a dictionary representation of the context.
         """
-        r: dict[str, _TermSerialization] = {v: k for (k, v) in self._prefixes.items()}
-        r.update({term.name: self._term_dict(term) for term in self._lookup.values()})
+        r: dict[str, _TermSerialization] = {}
         if self.base:
             r[BASE] = self.base
+        if self.vocab is not None:
+            r[VOCAB] = self.vocab
         if self.language:
             r[LANG] = self.language
+        # From terms, not _lookup: that index keeps one term per IRI and
+        # container key.
+        r.update({name: self._term_dict(term) for name, term in self.terms.items()})
         return r
 
 
