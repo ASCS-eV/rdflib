@@ -509,16 +509,15 @@ class Parser:
         else:
             obj_nodes = [obj]
 
+        term_context: Context | None = None
         term = context.terms.get(key)
         if term:
             term_id = term.id
-            if term.type == JSON:
+            if LIST in term.container:
+                term_context = context.get_context_for_term(term)
+                obj_nodes = self._to_list_nodes(term_context, term, obj)
+            elif term.type == JSON:
                 obj_nodes = [self._to_typed_json_value(obj)]
-            elif LIST in term.container:
-                # Expansion drops a null value (step 13.10) before it makes a list.
-                if obj is None:
-                    return
-                obj_nodes = [self._expand_nested_list(obj_nodes)]
             elif isinstance(obj, dict):
                 obj_nodes = self._parse_container(context, term, obj)
         else:
@@ -570,7 +569,11 @@ class Parser:
 
         pred_uri = term.id if term else context.expand(key)
 
-        context = context.get_context_for_term(term)
+        # An @list term's scoped context is already built above.
+        if term_context is not None:
+            context = term_context
+        else:
+            context = context.get_context_for_term(term)
 
         # Flatten deep nested lists
         def flatten(n: Iterable[Any]) -> list[Any]:
@@ -978,6 +981,26 @@ class Parser:
             TYPE: RDF.JSON,
             VALUE: _json_lexical(value),
         }
+
+    def _to_list_nodes(self, context: Context, term: Term, obj: Any) -> list[Any]:
+        # Expansion (5.1.2) expands the value first, ignores it if that gives
+        # null (step 13.10), and makes a list of it unless it is one (13.11).
+        if term.type == JSON:
+            obj = self._to_typed_json_value(obj)
+        else:
+            obj = self._set_value(context, obj)
+            if self._expands_to_null(context, obj):
+                return []
+            if isinstance(obj, dict) and any(k in obj for k in context.get_keys(LIST)):
+                obj = self._set_value(context, context.get_list(obj))
+        return [self._expand_nested_list(obj if isinstance(obj, list) else [obj])]
+
+    @staticmethod
+    def _set_value(context: Context, obj: Any) -> Any:
+        """Return the value of a set object, which expansion gives (step 17.2)."""
+        while isinstance(obj, dict) and any(k in obj for k in context.get_keys(SET)):
+            obj = context.get_set(obj)
+        return obj
 
     @classmethod
     def _expand_nested_list(cls, obj_nodes: list[Any]) -> dict[str, list[Any]]:
