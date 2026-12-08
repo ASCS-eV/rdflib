@@ -448,12 +448,17 @@ class Parser:
         node: Any,
         topcontext: bool = False,
     ) -> Optional[Node]:
-        if not isinstance(node, dict) or context.get_value(node):
+        if not isinstance(node, dict):
             # type error: Return value expected
             return  # type: ignore[return-value]
 
         if not topcontext:
             context = self._local_context(context, node)
+
+        # A value object, even with a falsy @value such as 0, is not a node.
+        if any(k in node for k in context.get_keys(VALUE)):
+            # type error: Return value expected
+            return  # type: ignore[return-value]
 
         # type error: Incompatible types in assignment (expression has type "Optional[Context]", variable has type "Context")
         context = context.get_context_for_type(node)  # type: ignore[assignment]
@@ -600,6 +605,21 @@ class Parser:
 
         obj_nodes = self._expand_array_items(context, term, obj_nodes)
 
+        if (
+            term
+            and context.version >= 1.1
+            and GRAPH in term.container
+            and ID not in term.container
+            and INDEX not in term.container
+        ):
+            # Expansion step 13.12 makes each value a graph object. An ID keeps
+            # its nodes in their own named graph instead of the enclosing one.
+            obj_nodes = [
+                {ID: BNode().n3(), GRAPH: o}
+                for o in obj_nodes
+                if not self._expands_to_null(context, o)
+            ]
+
         if not pred_uri:
             return
 
@@ -695,9 +715,6 @@ class Parser:
                 for o in (values if isinstance(values, list) else [values])
                 if o is not None
             ]
-
-        elif v11 and GRAPH in term.container:
-            return [dict({GRAPH: obj})]
 
         elif v11 and ID in term.container:
             return [
