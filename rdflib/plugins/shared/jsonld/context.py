@@ -717,9 +717,9 @@ class Context:
                 coercion = VOCAB
             elif idref is not UNDEF:
                 # An @id equal to the term is read as the term's own name
-                # (Create Term Definition, steps 14 and 15).
+                # (Create Term Definition, steps 14 and 15); a @reverse isn't.
                 idref = self._expand_term_iri(
-                    source, name, idref, term_name=idref == name
+                    source, name, idref, term_name=not rev and idref == name
                 )
             elif ":" in name:
                 idref = self._expand_term_iri(source, name, name, term_name=True)
@@ -816,6 +816,15 @@ class Context:
                 # type error: Unsupported operand types for + ("str" and "None")
                 return self.vocab + expr if self.vocab else expr  # type: ignore[operator]
             nxt = iri
+        elif (
+            pfx
+            and not term_name
+            and expr in source
+            and (iri := self._get_source_id(source, expr)) not in (None, expr)
+        ):
+            # A value that is a term of the context being read has that term's
+            # IRI (IRI Expansion, steps 3 and 5).
+            nxt = iri
         elif pfx and expr:
             # A term's own name takes the IRI of any term before its ":"
             # (Create Term Definition, step 15); a value only that of a prefix.
@@ -835,10 +844,27 @@ class Context:
                 # Neither a compact IRI nor an absolute IRI, such as "1a:b"
                 # (IRI Expansion, step 7).
                 return self.vocab + expr
-            nxt = iri + nxt
+            # The prefix's IRI is expanded; the compact IRI's result is not
+            # read as a term again (IRI Expansion, step 6.4).
+            iri = self._rec_expand(source, iri, expr)
+            return None if iri is None else iri + nxt
         else:
+            term = None if nxt in source else self.terms.get(nxt)
+            if term is not None and term.id is not None:
+                # A term of an earlier context has its IRI expanded already
+                # (IRI Expansion, step 5).
+                return term.id
             nxt = self._get_source_id(source, nxt) or nxt
-            if ":" not in nxt and self.vocab:
+            # A keyword, or another term of this context, is expanded in turn
+            # (IRI Expansion, steps 1 and 3).
+            if (
+                ":" not in nxt
+                and self.vocab
+                and (
+                    nxt == expr
+                    or not (nxt in source or nxt in self.terms or nxt in NODE_KEYS)
+                )
+            ):
                 return self.vocab + nxt
 
         return self._rec_expand(source, nxt, expr)
@@ -884,7 +910,7 @@ class Context:
             self._define(key)
             if isinstance(term, dict):
                 if ID in term or REV in term:
-                    term = term.get(ID)
+                    term = term[REV] if REV in term else term.get(ID)
                 elif ":" in key:
                     # A term without @id is its compact IRI with any term as
                     # the prefix, or else an IRI (Create Term Definition, step
