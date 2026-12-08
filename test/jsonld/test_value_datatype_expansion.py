@@ -159,8 +159,7 @@ def test_a_value_whose_datatype_is_not_a_string_gives_no_triple(datatype: Any) -
 
 def test_a_relative_type_mapping_is_not_resolved_against_the_base() -> None:
     # Create Term Definition expands a type mapping without the base (step
-    # 13.2), so pyld rejects it as an invalid type mapping; here the value
-    # stays untyped, as before.
+    # 13.2), so it is not an IRI: an invalid type mapping, as in pyld.
     data = {"@context": {"p": {"@id": str(P), "@type": "dt"}}, "@id": str(S), "p": "v"}
-    g = Graph().parse(data=json.dumps(data), format="json-ld", base=BASE)
-    assert set(g.objects(S, P)) == {Literal("v")}
+    with pytest.raises(JSONLDException, match="invalid type mapping"):
+        Graph().parse(data=json.dumps(data), format="json-ld", base=BASE)
