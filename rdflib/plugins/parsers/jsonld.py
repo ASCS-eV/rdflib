@@ -905,14 +905,15 @@ class Parser:
         # node gives no triple.
         if _KEYWORD_FORM.fullmatch(id_val):
             return None
-        bid = self._get_bnodeid(id_val)
+        # A compact IRI whose prefix is a blank node identifier expands to one.
+        uri = context.resolve(id_val)
+        bid = self._get_bnodeid(uri)
         if bid:
             b = BNode(bid)
             if self.skolemize:
                 return b.skolemize()
             return b
         else:
-            uri = context.resolve(id_val)
             if _KEYWORD_FORM.fullmatch(uri):
                 return None
             if not self.generalized_rdf and ":" not in uri:
