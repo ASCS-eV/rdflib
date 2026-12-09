@@ -6,6 +6,7 @@ Implementation of the JSON-LD Context structure. See: http://json-ld.org/
 from __future__ import annotations
 
 import re
+from bisect import insort
 from collections.abc import Generator, Set
 from enum import Enum
 from typing import (
@@ -185,6 +186,9 @@ class Context:
         self._prefixes: dict[str, list[str]] = {}
         # Whether _lookup and _prefixes are built from the current terms.
         self._indexed = False
+        # The distinct lengths of the IRIs in _prefixes, in ascending order, to
+        # find the prefixes of an IRI without trying each one.
+        self._prefix_sizes: list[int] = []
         self.active = False
         self.parent: Context | None = None
         self.propagate = True
@@ -409,6 +413,7 @@ class Context:
             return
         self._lookup = {}
         self._prefixes = {}
+        self._prefix_sizes = []
         # Of several terms that fit the same values, compaction takes the
         # shortest, then the lexicographically least one, whatever their order
         # in the context (Inverse Context Creation, JSON-LD 1.1 Processing
@@ -418,6 +423,8 @@ class Context:
             self._lookup.setdefault(_lookup_key(term), term)
             if term.prefix is True and term.id is not None:
                 self._prefixes.setdefault(term.id, []).append(term.name)
+                if len(term.id) not in self._prefix_sizes:
+                    insort(self._prefix_sizes, len(term.id))
         self._indexed = True
 
     def find_term(
@@ -520,16 +527,32 @@ class Context:
 
         return self.resolve_iri(term_curie_or_iri)
 
-    def shrink_iri(self, iri: str) -> str:
-        ns, name = split_iri(str(iri))
+    def _compact_iri(self, iri: str, use_vocab: bool) -> str | None:
+        # Any prefix whose IRI starts the IRI and is shorter may be used, not
+        # only one that ends where split_iri cuts; the shortest, then the
+        # lexicographically least, candidate wins (IRI Compaction, JSON-LD 1.1
+        # Processing Algorithms and API, section 6.2, step 7). A candidate is
+        # only right if it expands back to the IRI: the context can define it
+        # as a term, or redefine the prefix (step 7.3).
         self._index()
-        for pfx in self._prefixes.get(ns, ()):
-            compact = f"{pfx}:{name}"
-            # Like a name from to_symbol, a compact IRI is only right if it
-            # expands back to the IRI: the context can define it as a term
-            # (IRI Compaction, section 6.2.2, step 7.3).
-            if self.expand(compact, use_vocab=False) == str(iri):
-                return compact
+        candidates: list[str] = []
+        for size in self._prefix_sizes:
+            if size >= len(iri):
+                break
+            candidates.extend(
+                f"{pfx}:{iri[size:]}" for pfx in self._prefixes.get(iri[:size], ())
+            )
+        if len(candidates) > 1:
+            candidates.sort(key=lambda candidate: (len(candidate), candidate))
+        for candidate in candidates:
+            if self.expand(candidate, use_vocab=use_vocab) == iri:
+                return candidate
+        return None
+
+    def shrink_iri(self, iri: str) -> str:
+        compact = self._compact_iri(str(iri), use_vocab=False)
+        if compact:
+            return compact
         value = str(iri)
         if self._base and value == self._base:
             # The empty reference resolves to the base (RFC 3986, section
@@ -565,23 +588,19 @@ class Context:
         if term:
             return term.name
         ns, name = split_iri(iri)
-        # An IRI equal to the vocabulary mapping or a prefix is not shortened
-        # (IRI Compaction, section 6.2.2, steps 5 and 7: the IRI must be
-        # longer). A keyword-shaped name would be read as that keyword.
-        if not name or name.startswith("@"):
-            return iri
-        candidates = []
-        if ns == self.vocab:
-            candidates.append(name)
-        candidates.extend(f"{pfx}:{name}" for pfx in self._prefixes.get(ns, ()))
-        # A vocabulary-relative name or a compact IRI is only right if it
-        # expands back to the IRI: the context can define it as a term for a
-        # different IRI (IRI Compaction, JSON-LD 1.1 Processing Algorithms and
-        # API, section 6.2.2, steps 5.1 and 7.3).
-        for candidate in candidates:
-            if self.expand(candidate) == iri:
-                return candidate
-        return iri
+        # An IRI equal to the vocabulary mapping is not shortened (IRI
+        # Compaction, section 6.2, step 5.1: the IRI must be longer). A
+        # keyword-shaped name would be read as that keyword. A vocabulary-
+        # relative name is only right if it expands back to the IRI: the
+        # context can define it as a term for a different IRI.
+        if (
+            ns == self.vocab
+            and name
+            and not name.startswith("@")
+            and self.expand(name) == iri
+        ):
+            return name
+        return self._compact_iri(iri, use_vocab=True) or iri
 
     def load(
         self,
