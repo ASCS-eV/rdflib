@@ -219,9 +219,7 @@ class Context:
 
     def subcontext(self, source: Any, propagate: bool = True) -> Context:
         # IMPROVE: to optimize, implement SubContext with parent fallback support
-        parent = self.parent if self.propagate is False else self
-        # type error: Item "None" of "Optional[Context]" has no attribute "_subcontext"
-        return parent._subcontext(source, propagate)  # type: ignore[union-attr]
+        return self._subcontext(source, propagate)
 
     def reverted(self) -> Context:
         """Return the context that a new node object inside reverts to.
@@ -250,6 +248,15 @@ class Context:
         ctx._prefixes = self._prefixes.copy()
         ctx._context_cache = self._context_cache
         ctx.load(source, override_protected=override_protected)
+        # Context Processing Algorithm (section 4.1.2): the result is a clone
+        # of this context, with its previous context (step 1). If the result
+        # does not propagate and has no previous context, this context
+        # becomes it (step 3).
+        if ctx.propagate is False:
+            ctx.parent = self.reverted()
+        elif self.propagate is False:
+            ctx.propagate = False
+            ctx.parent = self.parent
         return ctx
 
     def _clear(self) -> None:
@@ -272,9 +279,6 @@ class Context:
 
     def get_context_for_type(self, node: Any) -> Context:
         context = self
-        # A context that does not propagate, such as an embedded context with
-        # "@propagate": false, keeps its previous context.
-        previous = self.parent if self.propagate is False else None
         if self.version >= 1.1:
             rtype = self.get_type(node) if isinstance(node, dict) else None
             if not isinstance(rtype, list):
@@ -287,18 +291,10 @@ class Context:
             for rt in sorted(t for t in rtype if isinstance(t, str)):
                 typeterm = self.terms.get(rt)
                 if typeterm and typeterm.context:
-                    before = context
+                    # The node objects inside revert to the context before
+                    # the first one that does not propagate, as
+                    # _subcontext keeps it.
                     context = context._subcontext(typeterm.context, propagate=False)
-                    # The first context that does not propagate, unless it
-                    # sets @propagate to true, keeps the context before it
-                    # as the previous context (Context Processing Algorithm,
-                    # section 4.1.2, step 3).
-                    if previous is None and not context.propagate:
-                        previous = before
-            if previous is not None:
-                # The node objects inside revert to the previous context.
-                context.propagate = False
-                context.parent = previous
 
         return context
 
@@ -592,6 +588,15 @@ class Context:
         source = source if isinstance(source, list) else [source]
         referenced_contexts = referenced_contexts or set()
         self._prep_sources(base, source, sources, referenced_contexts)
+        # Context Processing reads @propagate from the local context (step 2),
+        # here the first context the source resolves to: the contexts of an
+        # array share one value (JSON-LD 1.1, section 4.1.9). A remote context
+        # is processed by a recursive call (step 5.2.6), after step 3 has set
+        # the previous context, so it can only stop the context propagating.
+        url, first = sources[0] if sources else (None, None)
+        value = first.get(PROPAGATE) if isinstance(first, dict) else None
+        if isinstance(value, bool):
+            self.propagate = value if url is None else self.propagate and value
         for source_url, source in sources:
             if source is None:
                 self._clear()
@@ -713,10 +718,8 @@ class Context:
         protected = source.get(PROTECTED, False)
 
         for key, value in source.items():
-            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE}:
+            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE, PROPAGATE}:
                 continue
-            elif key == PROPAGATE and isinstance(value, bool):
-                self.propagate = value
             elif key == LANG:
                 self.language = value
             else:

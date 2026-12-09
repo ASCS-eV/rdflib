@@ -463,6 +463,8 @@ class Parser:
         node: Any,
         topcontext: bool = False,
         default_graph: bool = False,
+        node_context: Context | None = None,
+        term: Term | None = None,
     ) -> Optional[Node]:
         if not isinstance(node, dict):
             # type error: Return value expected
@@ -477,7 +479,7 @@ class Parser:
             and not isinstance(node, _KeepScoped)
             and not (len(node) == 1 and next(iter(node)) in context.get_keys(ID))
         ):
-            context = context.reverted()
+            context = self._reverted(context, node_context, term)
 
         if not topcontext:
             context = self._local_context(context, node)
@@ -657,25 +659,26 @@ class Parser:
 
         pred_uri = term.id if term else context.expand(key)
 
+        node_context = context
         # An @list term's scoped context is already built above.
         if term_context is not None:
             context = term_context
         else:
             context = context.get_context_for_term(term)
 
-        # Expand each value, with the context it is read in: a set object is a
-        # map, so it reverts (step 7).
-        obj_values: list[tuple[Any, Context]] = []
+        # Expand each value, with the context it is read in and the context of
+        # the node holding it: a set object is a map, so it reverts (step 7).
+        obj_values: list[tuple[Any, Context, Context]] = []
         for obj_node in obj_nodes:
-            obj_ctx = context
+            obj_ctx, obj_node_ctx = context, node_context
             if (
                 isinstance(obj_node, dict)
                 and not isinstance(obj_node, _KeepScoped)
                 and self._set_value(context, obj_node) is not obj_node
             ):
-                obj_ctx = context.reverted()
+                obj_ctx = obj_node_ctx = self._reverted(context, node_context, term)
             obj_values += [
-                (o, obj_ctx)
+                (o, obj_ctx, obj_node_ctx)
                 for o in self._expand_array_items(obj_ctx, term, [obj_node])
             ]
 
@@ -689,8 +692,8 @@ class Parser:
             # Expansion step 13.12 makes each value a graph object, even one
             # that already is.
             obj_values = [
-                ({GRAPH: o}, c)
-                for o, c in obj_values
+                ({GRAPH: o}, c, nc)
+                for o, c, nc in obj_values
                 if not self._expands_to_null(c, o)
             ]
 
@@ -709,11 +712,18 @@ class Parser:
         else:
             pred = URIRef(pred_uri)
 
-        for obj_node, obj_context in obj_values:
+        for obj_node, obj_context, obj_node_context in obj_values:
             if subj is None:
                 self._add_nested_nodes(dataset, graph, obj_context, term, obj_node)
                 continue
-            obj = self._to_object(dataset, graph, obj_context, term, obj_node)
+            obj = self._to_object(
+                dataset,
+                graph,
+                obj_context,
+                term,
+                obj_node,
+                node_context=obj_node_context,
+            )
             if obj is None:
                 continue
             if reverse:
@@ -950,7 +960,10 @@ class Parser:
         term: Term | None,
         node: Any,
         inlist: bool = False,
+        node_context: Context | None = None,
     ) -> Optional[Node]:
+        # context has the scoped context of term applied; node_context is the
+        # context of the node that holds term.
         if isinstance(node, tuple):
             value, lang = node
             return _lang_literal(value, lang)
@@ -963,7 +976,7 @@ class Parser:
                     # type error: Return value expected
                     return  # type: ignore[return-value]
                 if not isinstance(node, _KeepScoped):
-                    context = context.reverted()
+                    context = self._reverted(context, node_context, term)
                 listref = self._add_list(dataset, graph, context, term, node_list)
                 if listref:
                     return listref
@@ -1047,7 +1060,27 @@ class Parser:
             else:
                 return Literal(value)
         else:
-            return self._add_to_graph(dataset, graph, context, node)
+            return self._add_to_graph(
+                dataset, graph, context, node, node_context=node_context, term=term
+            )
+
+    @staticmethod
+    def _reverted(
+        context: Context, node_context: Context | None, term: Term | None
+    ) -> Context:
+        """Return the context a map that is a value of `term` is read in.
+
+        Expansion (section 5.1.2) reverts the context of the node holding
+        the map (step 7) and then applies the scoped context of `term` (step
+        8). `context` has the scoped context applied to `node_context`, or is
+        the context to revert if there is no `node_context`.
+        """
+        if node_context is None:
+            return context.reverted()
+        reverted = node_context.reverted()
+        if reverted is node_context:
+            return context
+        return reverted.get_context_for_term(term)
 
     def _to_rdf_id(self, context: Context, id_val: str) -> IdentifiedNode | None:
         # IRI expansion returns a keyword as is, also for a term that is an
@@ -1117,7 +1150,9 @@ class Parser:
             ):
                 continue
 
-            obj = self._to_object(dataset, graph, context, term, node, inlist=True)
+            obj = self._to_object(
+                dataset, graph, context, term, node, inlist=True, node_context=context
+            )
 
             if rest:
                 # type error: Statement is unreachable
