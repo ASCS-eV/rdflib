@@ -164,17 +164,18 @@ SCOPED_LIST_TERM = {
 
 
 @pytest.mark.parametrize("scoped_first", [True, False])
-def test_a_list_is_not_written_under_a_list_term_with_a_scoped_context(
+def test_a_list_is_written_under_a_list_term_with_a_scoped_context(
     scoped_first: bool,
 ) -> None:
-    """Its members would be read with the scoped language."""
+    """Its members are written in the scoped context, so they read back the same."""
     terms = [("scoped", SCOPED_LIST_TERM), ("other", {"@id": str(NS.items)})]
     context = dict(terms if scoped_first else reversed(terms))
     g = _list_graph([Literal("x")])
 
     doc, g2 = _round_trip(g, context)
 
-    assert doc["other"] == {"@list": ["x"]}
+    assert doc["scoped"] == [{"@value": "x"}]
+    assert "other" not in doc
     assert isomorphic(g, g2)
 
 
