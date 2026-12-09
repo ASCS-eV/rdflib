@@ -27,9 +27,9 @@ def _expect_exception(expected_error):
         def _try():
             try:
                 f()
-                assert e == expected_error  # noqa: F821
+                assert isinstance(e, expected_error)  # noqa: F821
             except Exception as e:
-                success = e == expected_error
+                success = isinstance(e, expected_error)
             else:
                 success = False
             assert success, "Expected %r" % expected_error
@@ -662,7 +662,7 @@ def test_a_cyclic_term_definition_is_a_cyclic_iri_mapping(
     """Create Term Definition, step 1; the same error as pyld's."""
     with pytest.raises(errors.JSONLDException) as exc_info:
         Context(source, version=version)
-    assert exc_info.value is errors.CYCLIC_IRI_MAPPING
+    assert isinstance(exc_info.value, errors.CYCLIC_IRI_MAPPING)
 
 
 def test_a_cyclic_term_definition_in_a_document_is_an_error() -> None:
@@ -1153,7 +1153,7 @@ def test_invalid_type_mapping(source: dict[str, Any], type_: Any) -> None:
     term = {"@id": "http://example.org/p", "@type": type_}
     with pytest.raises(errors.JSONLDException) as exc_info:
         Context({**source, "p": term})
-    assert exc_info.value is errors.INVALID_TYPE_MAPPING
+    assert isinstance(exc_info.value, errors.INVALID_TYPE_MAPPING)
 
 
 def test_a_keyword_shaped_term_is_ignored_before_its_definition_is_checked() -> None:
@@ -1179,7 +1179,7 @@ def test_invalid_type_mapping_in_document() -> None:
     }
     with pytest.raises(errors.JSONLDException) as exc_info:
         Graph().parse(data=json.dumps(doc), format="json-ld")
-    assert exc_info.value is errors.INVALID_TYPE_MAPPING
+    assert isinstance(exc_info.value, errors.INVALID_TYPE_MAPPING)
 
 
 @pytest.mark.parametrize(
@@ -1206,7 +1206,7 @@ def test_prefix_flag_on_term_with_colon_or_slash(
     term["@prefix"] = prefix
     with pytest.raises(errors.JSONLDException) as exc_info:
         Context(source)
-    assert exc_info.value is errors.INVALID_TERM_DEFINITION
+    assert isinstance(exc_info.value, errors.INVALID_TERM_DEFINITION)
 
 
 def test_prefix_flag_on_term_without_colon_or_slash() -> None:
