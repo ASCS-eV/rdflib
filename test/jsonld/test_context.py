@@ -1688,3 +1688,89 @@ def test_serialize_round_trip_json_ld_1_0() -> None:
     data = g.serialize(format="json-ld", context=ctx)
     assert json.loads(data)["@context"]["p"]["@container"] == "@set"
     assert Graph().parse(data=data, format="json-ld", version=1.0).isomorphic(g)
+
+
+@pytest.mark.parametrize(
+    ("doc", "base", "extra_context"),
+    [
+        pytest.param(
+            {
+                "@context": "contexts/first.jsonld",
+                "@id": "http://example.org/s",
+                "name": "Alice",
+            },
+            "http://example.org/doc.jsonld",
+            None,
+            id="document-context",
+        ),
+        pytest.param(
+            {
+                "@context": "contexts/first.jsonld",
+                "@id": "http://example.org/s",
+                "name": "Alice",
+            },
+            "http://example.org/doc.jsonld",
+            {"@base": "http://ignored.org/dir/"},
+            id="document-context-ignores-external-at-base",
+        ),
+        pytest.param(
+            {
+                "@id": "http://example.org/root",
+                "http://example.org/child": {
+                    "@context": "contexts/first.jsonld",
+                    "@id": "http://example.org/s",
+                    "name": "Alice",
+                },
+            },
+            "http://example.org/doc.jsonld",
+            None,
+            id="embedded-node-context",
+        ),
+        pytest.param(
+            {
+                "@context": "http://example.org/contexts/first.jsonld",
+                "@id": "http://example.org/s",
+                "name": "Alice",
+            },
+            None,
+            None,
+            id="absolute-remote-context-without-doc-base",
+        ),
+    ],
+)
+def test_chained_remote_contexts_resolve_against_remote_context_url(
+    monkeypatch: pytest.MonkeyPatch,
+    doc: dict[str, Any],
+    base: Optional[str],
+    extra_context: Optional[dict[str, Any]],
+) -> None:
+    remote = {
+        "http://example.org/contexts/first.jsonld": {"@context": "second.jsonld"},
+        "http://example.org/contexts/second.jsonld": {
+            "@context": {"@vocab": "http://other.org/"}
+        },
+    }
+    requested: list[str] = []
+
+    def fake_source_to_json(url: str) -> tuple[Any, None]:
+        requested.append(url)
+        return (remote.get(url), None)
+
+    monkeypatch.setattr(context, "source_to_json", fake_source_to_json)
+
+    graph = Graph().parse(
+        data=json.dumps(doc),
+        format="json-ld",
+        base=base,
+        context=extra_context,
+    )
+
+    assert requested == [
+        "http://example.org/contexts/first.jsonld",
+        "http://example.org/contexts/second.jsonld",
+    ]
+    assert (
+        URIRef("http://example.org/s"),
+        URIRef("http://other.org/name"),
+        RDFLiteral("Alice"),
+    ) in graph

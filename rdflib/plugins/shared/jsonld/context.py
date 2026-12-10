@@ -9,7 +9,6 @@ import re
 from collections.abc import Generator, Set
 from enum import Enum
 from typing import (
-    TYPE_CHECKING,
     Any,
     Literal,
     NamedTuple,
@@ -19,8 +18,6 @@ from typing import (
     Union,
 )
 from urllib.parse import urljoin, urlsplit
-
-from rdflib.namespace import RDF
 
 from .errors import (
     CYCLIC_IRI_MAPPING,
@@ -132,6 +129,7 @@ _ExpandedTermDict = TypedDict(
         "@language": str | None,
         "@reverse": str,
         "@prefix": bool,
+        "@context": Any,
     },
     total=False,
 )
@@ -223,9 +221,18 @@ class Context:
 
     def subcontext(self, source: Any, propagate: bool = True) -> Context:
         # IMPROVE: to optimize, implement SubContext with parent fallback support
-        parent = self.parent if self.propagate is False else self
-        # type error: Item "None" of "Optional[Context]" has no attribute "_subcontext"
-        return parent._subcontext(source, propagate)  # type: ignore[union-attr]
+        return self._subcontext(source, propagate)
+
+    def reverted(self) -> Context:
+        """Return the context that a new node object inside reverts to.
+
+        That is the previous context of a context that does not propagate
+        (Expansion Algorithm, JSON-LD 1.1 Processing Algorithms and API,
+        section 5.1.2, step 7), or this context.
+        """
+        if self.propagate is False and self.parent is not None:
+            return self.parent
+        return self
 
     def _subcontext(
         self, source: Any, propagate: bool, override_protected: bool = False
@@ -243,6 +250,15 @@ class Context:
         ctx._prefixes = self._prefixes.copy()
         ctx._context_cache = self._context_cache
         ctx.load(source, override_protected=override_protected)
+        # Context Processing Algorithm (section 4.1.2): the result is a clone
+        # of this context, with its previous context (step 1). If the result
+        # does not propagate and has no previous context, this context
+        # becomes it (step 3).
+        if ctx.propagate is False:
+            ctx.parent = self.reverted()
+        elif self.propagate is False:
+            ctx.propagate = False
+            ctx.parent = self.parent
         return ctx
 
     def _clear(self) -> None:
@@ -263,28 +279,21 @@ class Context:
             )
         return self
 
-    def get_context_for_type(self, node: Any) -> Context | None:
-        if self.version >= 1.1:
-            rtype = self.get_type(node) if isinstance(node, dict) else None
-            if not isinstance(rtype, list):
-                rtype = [rtype] if rtype else []
-
-            typeterm = None
-            for rt in rtype:
-                try:
+    def get_context_for_type(self, node: Any) -> Context:
+        context = self
+        if self.version >= 1.1 and isinstance(node, dict):
+            # Expansion Algorithm (JSON-LD 1.1 API, section 5.1.2, step 11):
+            # apply type-scoped contexts ordered lexicographically by key and value.
+            for key in sorted(k for k in set(self.get_keys(TYPE)) if k in node):
+                rtype = node[key]
+                if not isinstance(rtype, list):
+                    rtype = [rtype] if rtype else []
+                for rt in sorted(t for t in rtype if isinstance(t, str)):
                     typeterm = self.terms.get(rt)
-                except TypeError:
-                    # extra lenience, triggers if type is set to a literal
-                    pass
-                if typeterm is not None:
-                    break
+                    if typeterm and typeterm.context:
+                        context = context._subcontext(typeterm.context, propagate=False)
 
-            if typeterm and typeterm.context:
-                subcontext = self.subcontext(typeterm.context, propagate=False)
-                if subcontext:
-                    return subcontext
-
-        return self.parent if self.propagate is False else self
+        return context
 
     def get_id(self, obj: dict[str, Any]) -> Any:
         return self._get(obj, ID)
@@ -386,16 +395,15 @@ class Context:
             protected,
         )
 
+        # A redefined term no longer stands for its old IRI.
+        old = self.terms.get(name)
+        if old is not None:
+            old_key = _lookup_key(old)
+            if self._lookup.get(old_key) is old:
+                del self._lookup[old_key]
+
         self.terms[name] = term
-
-        container_key: Defined | str
-        for container_key in (LIST, LANG, SET):  # , INDEX, ID, GRAPH):
-            if container_key in container_set:
-                break
-        else:
-            container_key = UNDEF
-
-        self._lookup[(idref, coercion or language, container_key, reverse)] = term
+        self._lookup[_lookup_key(term)] = term
 
         if term.prefix is True:
             self._prefixes[idref] = name
@@ -577,6 +585,15 @@ class Context:
         source = source if isinstance(source, list) else [source]
         referenced_contexts = referenced_contexts or set()
         self._prep_sources(base, source, sources, referenced_contexts)
+        # Context Processing reads @propagate from the local context (step 2),
+        # here the first context the source resolves to: the contexts of an
+        # array share one value (JSON-LD 1.1, section 4.1.9). A remote context
+        # is processed by a recursive call (step 5.2.6), after step 3 has set
+        # the previous context, so it can only stop the context propagating.
+        url, first = sources[0] if sources else (None, None)
+        value = first.get(PROPAGATE) if isinstance(first, dict) else None
+        if isinstance(value, bool):
+            self.propagate = value if url is None else self.propagate and value
         for source_url, source in sources:
             if source is None:
                 self._clear()
@@ -617,12 +634,7 @@ class Context:
                 if new_ctx is None:
                     continue
                 else:
-                    if base:
-                        if TYPE_CHECKING:
-                            # if base is not None, then source_doc_base won't be
-                            # none due to how it is assigned.
-                            assert source_doc_base is not None
-                        new_base = urljoin(source_doc_base, source_url)
+                    new_base = urljoin(source_doc_base or "", source_url)
                     source = new_ctx
 
             if isinstance(source, dict):
@@ -682,9 +694,10 @@ class Context:
             if not isinstance(imported, dict):
                 raise INVALID_CONTEXT_ENTRY
 
-            imported = imported[CONTEXT]
-            imported.update(source)
-            source = imported
+            # A copy: the fetched context is cached and shared, and the
+            # source's entries replace the imported ones (Context Processing
+            # Algorithm, step 5.6.8).
+            source = {**imported[CONTEXT], **source}
 
         self.version = source.get(VERSION, self.version)
         # @base goes first, since a relative @vocab can depend on it.
@@ -696,10 +709,8 @@ class Context:
         protected = source.get(PROTECTED, False)
 
         for key, value in source.items():
-            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE}:
+            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE, PROPAGATE}:
                 continue
-            elif key == PROPAGATE and isinstance(value, bool):
-                self.propagate = value
             elif key == LANG:
                 self.language = value
             else:
@@ -752,10 +763,7 @@ class Context:
                     raise INVALID_TYPE_MAPPING
 
             idref = rev or dfn.get(ID, UNDEF)
-            if idref == TYPE:
-                idref = str(RDF.type)
-                coercion = VOCAB
-            elif idref is not UNDEF:
+            if idref is not UNDEF:
                 # An @id equal to the term is read as the term's own name
                 # (Create Term Definition, steps 14 and 15); a @reverse isn't.
                 idref = self._expand_term_iri(
@@ -836,8 +844,9 @@ class Context:
         for v in self._alias.values():
             if name in v:
                 v.remove(name)
-        if idref in KEYWORDS:
-            self._alias.setdefault(idref, []).append(name)
+        term = self.terms.get(name)
+        if term and term.id in KEYWORDS:
+            self._alias.setdefault(term.id, []).append(name)
 
     def _expand_term_iri(
         self,
@@ -986,6 +995,8 @@ class Context:
             tdict["@container"] = container[0] if len(container) == 1 else container
         if term.language != UNDEF:
             tdict["@language"] = term.language
+        if term.context is not UNDEF:
+            tdict["@context"] = term.context
         # @reverse cannot be null (§9.15.1), so a null id is always written as @id
         if term.reverse and term.id is not None:
             tdict["@reverse"] = term.id
@@ -1026,6 +1037,18 @@ class Context:
         if self.language:
             r[LANG] = self.language
         return r
+
+
+def _lookup_key(term: Term) -> tuple[str, Any, Defined | str, bool]:
+    """Return the key of `term` in `Context._lookup`, which `find_term` uses."""
+    container_key: Defined | str
+    for container_key in (LIST, LANG, SET):  # , INDEX, ID, GRAPH):
+        if container_key in term.container:
+            break
+    else:
+        container_key = UNDEF
+    # type error: Incompatible return value type (got "tuple[str | None, ...]")
+    return (term.id, term.type or term.language, container_key, term.reverse)  # type: ignore[return-value]
 
 
 class Term(NamedTuple):
