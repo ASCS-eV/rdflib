@@ -477,12 +477,8 @@ class Parser:
         # that holds it, but a node reference, a map whose only entry is @id,
         # keeps them (Expansion Algorithm, section 5.1.2, step 7). The
         # document's own context is processed after this step (step 9).
-        if (
-            not topcontext
-            and not isinstance(node, _KeepScoped)
-            and not (len(node) == 1 and next(iter(node)) in context.get_keys(ID))
-        ):
-            context = self._reverted(context, node_context, term)
+        if not topcontext:
+            context = self._map_context(context, node_context, term, node)
 
         if not topcontext:
             context = self._local_context(context, node)
@@ -673,17 +669,21 @@ class Parser:
         # the node holding it: a set object is a map, so it reverts (step 7).
         obj_values: list[tuple[Any, Context, Context]] = []
         for obj_node in obj_nodes:
-            obj_ctx, obj_node_ctx = context, node_context
-            if (
-                isinstance(obj_node, dict)
-                and not isinstance(obj_node, _KeepScoped)
-                and self._set_value(context, obj_node) is not obj_node
-            ):
-                obj_ctx = obj_node_ctx = self._reverted(context, node_context, term)
-            obj_values += [
-                (o, obj_ctx, obj_node_ctx)
-                for o in self._expand_array_items(obj_ctx, term, [obj_node])
-            ]
+            if isinstance(obj_node, dict):
+                map_ctx = self._map_context(context, node_context, term, obj_node)
+                unwrapped = self._set_value(map_ctx, obj_node)
+                if unwrapped is not obj_node:
+                    obj_values += [
+                        (o, map_ctx, map_ctx)
+                        for o in self._expand_array_items(map_ctx, term, [unwrapped])
+                    ]
+                else:
+                    obj_values.append((obj_node, context, node_context))
+            else:
+                obj_values += [
+                    (o, context, node_context)
+                    for o in self._expand_array_items(context, term, [obj_node])
+                ]
 
         if (
             term
@@ -973,14 +973,13 @@ class Parser:
 
         coerced = False  # a value of a term with a type mapping
         if isinstance(node, dict):
-            node_list = context.get_list(node)
+            list_context = self._map_context(context, node_context, term, node)
+            node_list = list_context.get_list(node)
             if node_list is not None:
                 if inlist and not self.allow_lists_of_lists:
                     # type error: Return value expected
                     return  # type: ignore[return-value]
-                if not isinstance(node, _KeepScoped):
-                    context = self._reverted(context, node_context, term)
-                listref = self._add_list(dataset, graph, context, term, node_list)
+                listref = self._add_list(dataset, graph, list_context, term, node_list)
                 if listref:
                     return listref
 
@@ -1068,16 +1067,19 @@ class Parser:
             )
 
     @staticmethod
-    def _reverted(
-        context: Context, node_context: Context | None, term: Term | None
+    def _map_context(
+        context: Context,
+        node_context: Context | None,
+        term: Term | None,
+        node: dict[str, Any],
     ) -> Context:
-        """Return the context a map that is a value of `term` is read in.
-
-        Expansion (section 5.1.2) reverts the context of the node holding
-        the map (step 7) and then applies the scoped context of `term` (step
-        8). `context` has the scoped context applied to `node_context`, or is
-        the context to revert if there is no `node_context`.
-        """
+        check_ctx = node_context if node_context is not None else context
+        if (
+            isinstance(node, _KeepScoped)
+            or any(k in node for k in check_ctx.get_keys(VALUE))
+            or (len(node) == 1 and next(iter(node)) in check_ctx.get_keys(ID))
+        ):
+            return context
         if node_context is None:
             return context.reverted()
         reverted = node_context.reverted()

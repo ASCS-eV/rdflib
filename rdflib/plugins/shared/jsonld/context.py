@@ -10,7 +10,6 @@ from bisect import insort
 from collections.abc import Generator, Set
 from enum import Enum
 from typing import (
-    TYPE_CHECKING,
     Any,
     Literal,
     NamedTuple,
@@ -289,22 +288,17 @@ class Context:
 
     def get_context_for_type(self, node: Any) -> Context:
         context = self
-        if self.version >= 1.1:
-            rtype = self.get_type(node) if isinstance(node, dict) else None
-            if not isinstance(rtype, list):
-                rtype = [rtype] if rtype else []
-
-            # The scoped context of each type that is a term applies, in
-            # lexicographical order (Expansion Algorithm, JSON-LD 1.1
-            # Processing Algorithms and API, section 5.1.2, step 11.2). A type
-            # that is not a string, such as a literal, is skipped.
-            for rt in sorted(t for t in rtype if isinstance(t, str)):
-                typeterm = self.terms.get(rt)
-                if typeterm and typeterm.context:
-                    # The node objects inside revert to the context before
-                    # the first one that does not propagate, as
-                    # _subcontext keeps it.
-                    context = context._subcontext(typeterm.context, propagate=False)
+        if self.version >= 1.1 and isinstance(node, dict):
+            # Expansion Algorithm (JSON-LD 1.1 API, section 5.1.2, step 11):
+            # apply type-scoped contexts ordered lexicographically by key and value.
+            for key in sorted(k for k in set(self.get_keys(TYPE)) if k in node):
+                rtype = node[key]
+                if not isinstance(rtype, list):
+                    rtype = [rtype] if rtype else []
+                for rt in sorted(t for t in rtype if isinstance(t, str)):
+                    typeterm = self.terms.get(rt)
+                    if typeterm and typeterm.context:
+                        context = context._subcontext(typeterm.context, propagate=False)
 
         return context
 
@@ -692,12 +686,7 @@ class Context:
                 if new_ctx is None:
                     continue
                 else:
-                    if base:
-                        if TYPE_CHECKING:
-                            # if base is not None, then source_doc_base won't be
-                            # none due to how it is assigned.
-                            assert source_doc_base is not None
-                        new_base = urljoin(source_doc_base, source_url)
+                    new_base = urljoin(source_doc_base or "", source_url)
                     source = new_ctx
 
             if isinstance(source, dict):
@@ -901,13 +890,12 @@ class Context:
                 override_protected=override_protected,
             )
 
-        if idref in NODE_KEYS:
-            self._alias.setdefault(idref, []).append(name)
-        else:
-            # undo aliases that may have been inherited from parent context
-            for v in self._alias.values():
-                if name in v:
-                    v.remove(name)
+        for v in self._alias.values():
+            if name in v:
+                v.remove(name)
+        term = self.terms.get(name)
+        if term and term.id in NODE_KEYS:
+            self._alias.setdefault(term.id, []).append(name)
 
     def _expand_term_iri(
         self,

@@ -124,48 +124,42 @@ def _graph(
 
 
 @pytest.mark.parametrize(
-    ("context", "graph", "expected", "rdflib_reads_it"),
+    ("context", "graph", "expected"),
     [
         pytest.param(
             LABEL_DE,
             _graph((EX.s, EX.label, Literal("Hello", lang="en"))),
             {"label": {"@language": "en", "@value": "Hello"}},
-            True,
             id="property-scoped-other-language",
         ),
         pytest.param(
             LABEL_DE,
             _graph((EX.s, EX.label, Literal("Hallo", lang="de"))),
             {"label": "Hallo"},
-            True,
             id="property-scoped-language",
         ),
         pytest.param(
             LABEL_NO_LANGUAGE,
             _graph((EX.s, EX.label, Literal("Hello", lang="en"))),
             {"label": {"@language": "en", "@value": "Hello"}},
-            True,
             id="property-scoped-no-language",
         ),
         pytest.param(
             LABEL_NO_LANGUAGE,
             _graph((EX.s, EX.label, Literal("x"))),
             {"label": "x"},
-            True,
             id="property-scoped-no-language-plain",
         ),
         pytest.param(
             SEQ_DE,
             _graph(lists={EX.seq: [Literal("Hello", lang="en")]}),
             {"seq": [{"@language": "en", "@value": "Hello"}]},
-            True,
             id="property-scoped-list-container",
         ),
         pytest.param(
             KIND_OTHER_VOCAB,
             _graph((EX.s, EX.kind, EX.Thing)),
             {"kind": str(EX.Thing)},
-            True,
             id="property-scoped-vocab",
         ),
         pytest.param(
@@ -175,7 +169,6 @@ def _graph(
                 (EX.s, EX.name, Literal("Hello", lang="en")),
             ),
             {"@type": "Person", "name": {"@language": "en", "@value": "Hello"}},
-            True,
             id="type-scoped-language",
         ),
         pytest.param(
@@ -185,7 +178,6 @@ def _graph(
                 (EX.s, EX.name, Literal("x")),
             ),
             {"@type": "Person", str(EX.name): "x"},
-            True,
             id="type-scoped-term",
         ),
         pytest.param(
@@ -196,7 +188,6 @@ def _graph(
                 (EX.s, EX.name, Literal("Hallo", lang="de")),
             ),
             {"@type": ["A", "B"], "name": "Hallo"},
-            True,
             id="two-type-scoped",
         ),
         pytest.param(
@@ -206,7 +197,6 @@ def _graph(
                 lists={EX.seq: [Literal("Hallo", lang="de")]},
             ),
             {"@type": "Person", "seq": {"@list": ["Hallo"]}},
-            True,
             id="type-scoped-propagated-list-object",
         ),
         pytest.param(
@@ -220,7 +210,6 @@ def _graph(
                 "@type": ["X", "Y"],
                 "seq": {"@list": [{"@language": "fr", "@value": "Bonjour"}]},
             },
-            True,
             id="type-scoped-propagated-after-not-propagated",
         ),
         pytest.param(
@@ -230,7 +219,6 @@ def _graph(
                 (EX.s, EX.name, Literal("x")),
             ),
             {"@type": "Person", str(EX.name): "x"},
-            True,
             id="type-scoped-redefined-term",
         ),
         pytest.param(
@@ -240,12 +228,8 @@ def _graph(
                 (EX.s, EX.p, Literal("v", datatype=EX.dt)),
             ),
             {"@type": "Person", "p": {"@type": str(EX.dt), "@value": "v"}},
-            True,
             id="type-scoped-redefined-datatype",
         ),
-        # rdflib's parser reads list objects in the type-scoped context,
-        # unlike the Expansion Algorithm (step 7), so only pyld reads this
-        # one back.
         pytest.param(
             PERSON_DE,
             _graph(
@@ -256,8 +240,22 @@ def _graph(
                 "@type": "Person",
                 "seq": {"@list": [{"@language": "de", "@value": "Hallo"}]},
             },
-            False,
             id="type-scoped-list-object",
+        ),
+        pytest.param(
+            {
+                "@vocab": str(EX),
+                "items": "@list",
+                "C": str(EX.C),
+                "T": {"@id": str(EX.T), "@context": {"items": str(OTHER.items)}},
+            },
+            _graph(
+                (EX.s, RDF.type, EX.C),
+                (EX.s, RDF.type, EX.T),
+                lists={EX.seq: [Literal("a"), Literal("b")]},
+            ),
+            {"@type": ["C", "T"], "seq": {"items": ["a", "b"]}},
+            id="type-scoped-redefined-list-alias",
         ),
     ],
 )
@@ -265,19 +263,16 @@ def test_values_are_written_in_the_scoped_context(
     context: dict[str, Any],
     graph: Graph,
     expected: dict[str, Any],
-    rdflib_reads_it: bool,
 ) -> None:
-    data = json.loads(graph.serialize(format="json-ld", context=context))
+    serialized = graph.serialize(format="json-ld", context=context)
+    data = json.loads(serialized)
 
     del data["@context"]
     if isinstance(data.get("@type"), list):
         data["@type"].sort()
     assert data == {"@id": str(EX.s), **expected}
-    if rdflib_reads_it:
-        parsed = Graph().parse(
-            data=graph.serialize(format="json-ld", context=context), format="json-ld"
-        )
-        assert isomorphic(parsed, graph)
+    parsed = Graph().parse(data=serialized, format="json-ld")
+    assert isomorphic(parsed, graph)
 
 
 @pytest.mark.parametrize("typed_first", [True, False])
