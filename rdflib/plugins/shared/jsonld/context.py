@@ -866,7 +866,7 @@ class Context:
                 bool(rev),
                 context,
                 # @prefix is a JSON-LD 1.1 feature (step 25).
-                self.version >= 1.1 and dfn.get(PREFIX) is True,
+                self.version >= 1.1 and not rev and dfn.get(PREFIX) is True,
                 protected=protected,
                 override_protected=override_protected,
                 nest=dfn.get(NEST, UNDEF),
@@ -908,10 +908,10 @@ class Context:
         defining = self._defining
         self._defining = set(defining)
         try:
-            # A term's own name as its IRI isn't expanded (step 14).
-            if not term_name:
-                self._define(term)
-            return self._rec_expand(source, expr, term_name=term_name)
+            self._define(term)
+            if term_name:
+                return self._own_name_iri(source, term)
+            return self._expand_iri(source, expr)
         finally:
             self._defining = defining
 
@@ -920,83 +920,47 @@ class Context:
             raise CYCLIC_IRI_MAPPING
         self._defining.add(term)
 
-    def _rec_expand(
-        self,
-        source: dict[str, Any],
-        expr: str | None,
-        prev: str | None = None,
-        term_name: bool = False,
-    ) -> str | None:
-        if expr == prev or expr in NODE_KEYS:
-            return expr
+    def _own_name_iri(self, source: dict[str, Any], name: str) -> str:
+        _, pfx, local = self._prep_expand(name)
+        if pfx:
+            if pfx == "_":
+                return name
+            iri = self._term_iri(source, pfx)
+            return iri + local if isinstance(iri, str) else name
+        if ":" in name and not name.startswith(":"):
+            return name
+        return self.vocab + name if self.vocab else name
 
-        nxt: str | None
-        # type error: Argument 1 to "_prep_expand" of "Context" has incompatible type "Optional[str]"; expected "str"
-        is_term, pfx, nxt = self._prep_expand(expr)  # type: ignore[arg-type]
+    def _expand_iri(self, source: dict[str, Any], expr: str | None) -> str | None:
+        if expr is None or expr in KEYWORDS:
+            return expr
+        if not self._accept_term(expr):
+            return None
+
+        # IRI Expansion, steps 3 to 5: a term resolves to its IRI mapping,
+        # including null, before compact IRI or @vocab fallback.
+        iri = self._term_iri(source, expr)
+        if iri is not UNDEF:
+            return iri
+
+        is_term, pfx, local = self._prep_expand(expr)
         if pfx == "_":
             # A blank node identifier (IRI Expansion, step 6.2).
             return expr
-        if pfx and not term_name and not _may_be_prefix(pfx):
-            # Not a compact IRI: like a term, a value such as "/a/:b" is
-            # relative to the vocabulary mapping (IRI Expansion, steps 5 and 7).
-            # type error: Argument 2 to "_get_source_id" of "Context" has incompatible type "Optional[str]"; expected "str"
-            iri = self._get_source_id(source, expr)  # type: ignore[arg-type]
-            if iri is None:
-                # type error: Unsupported operand types for + ("str" and "None")
-                return self.vocab + expr if self.vocab else expr  # type: ignore[operator]
-            nxt = iri
-        elif (
-            pfx
-            and not term_name
-            and expr in source
-            and (iri := self._get_source_id(source, expr)) not in (None, expr)
-        ):
-            # A value that is a term of the context being read has that term's
-            # IRI (IRI Expansion, steps 3 and 5).
-            nxt = iri
-        elif pfx and expr:
-            # A term's own name takes the IRI of any term before its ":"
-            # (Create Term Definition, step 15); a value only that of a prefix.
-            iri = (
-                self._get_source_id(source, pfx)
-                if term_name
-                else self._get_prefix_iri(source, pfx)
-            )
-            if iri is None:
-                if (
-                    term_name
-                    or pfx + ":" == self.vocab
-                    or not self.vocab
-                    or _SCHEME.match(expr)
-                ):
-                    return expr
-                # Neither a compact IRI nor an absolute IRI, such as "1a:b"
-                # (IRI Expansion, step 7).
+        if pfx:
+            prefix_iri = self._get_prefix_iri(source, pfx)
+            if prefix_iri is not None:
+                return prefix_iri + local
+            if pfx + ":" == self.vocab or not self.vocab or _SCHEME.match(expr):
+                return expr
+            # Neither a compact IRI nor an absolute IRI, such as "/a/:b" or "1a:b"
+            # (IRI Expansion, step 7).
+            return self.vocab + expr
+        if not is_term:
+            if expr.startswith(":") and self.vocab:
                 return self.vocab + expr
-            # The prefix's IRI is expanded; the compact IRI's result is not
-            # read as a term again (IRI Expansion, step 6.4).
-            iri = self._rec_expand(source, iri, expr)
-            return None if iri is None else iri + nxt
-        else:
-            term = None if nxt in source else self.terms.get(nxt)
-            if term is not None and term.id is not None:
-                # A term of an earlier context has its IRI expanded already
-                # (IRI Expansion, step 5).
-                return term.id
-            nxt = self._get_source_id(source, nxt) or nxt
-            # A keyword, or another term of this context, is expanded in turn
-            # (IRI Expansion, steps 1 and 3).
-            if (
-                ":" not in nxt
-                and self.vocab
-                and (
-                    nxt == expr
-                    or not (nxt in source or nxt in self.terms or nxt in NODE_KEYS)
-                )
-            ):
-                return self.vocab + nxt
-
-        return self._rec_expand(source, nxt, expr)
+            return expr
+        return self.vocab + expr if self.vocab else expr
 
     def _prep_expand(self, expr: str) -> tuple[bool, str | None, str]:
         if ":" not in expr:
@@ -1008,49 +972,54 @@ class Context:
             return False, None, expr
 
     def _get_prefix_iri(self, source: dict[str, Any], pfx: str) -> str | None:
-        """The IRI of the term pfx if it is a prefix (IRI Expansion, step 6.4).
-
-        The term is defined either in the context being read or before it.
-        """
-        if self.version < 1.1:
-            # JSON-LD 1.0 expands a compact IRI with any term (step 4.4).
-            return self._get_source_id(source, pfx)
         if pfx not in source:
             term = self.terms.get(pfx)
-            return term.id if term and term.prefix else None
+            if term is None or not isinstance(term.id, str) or term.id in KEYWORDS:
+                return None
+            if term.prefix or (self.version < 1.1 and _may_be_prefix(pfx)):
+                return term.id
+            return None
+        if pfx in KEYWORDS:
+            return None
+        iri = self._term_iri(source, pfx)
+        if not isinstance(iri, str) or iri in KEYWORDS:
+            return None
+        if self.version < 1.1:
+            return iri if _may_be_prefix(pfx) else None
         dfn = source[pfx]
         if isinstance(dfn, str):
-            iri = self._expand_term_iri(source, pfx, dfn, term_name=dfn == pfx)
             return iri if _is_simple_prefix(pfx, iri) else None
-        if isinstance(dfn, dict) and dfn.get(PREFIX) is True:
-            # This reads, and so defines, pfx.
-            return self._get_source_id(source, pfx)
-        self._define(pfx)
+        if isinstance(dfn, dict) and not dfn.get(REV) and dfn.get(PREFIX) is True:
+            return iri if _may_be_prefix(pfx) else None
         return None
 
-    def _get_source_id(self, source: dict[str, Any], key: str) -> str | None:
-        # .. from source dict or if already defined
-        term = source.get(key)
-        if term is None:
-            dfn = self.terms.get(key)
-            if dfn:
-                term = dfn.id
-        else:
-            self._define(key)
-            if isinstance(term, dict):
-                if ID in term or REV in term:
-                    term = term[REV] if REV in term else term.get(ID)
-                elif ":" in key:
-                    # A term without @id is its compact IRI with any term as
-                    # the prefix, or else an IRI (Create Term Definition, step
-                    # 15).
-                    _, pfx, local = self._prep_expand(key)
-                    iri = self._get_source_id(source, pfx) if pfx else None
-                    term = iri + local if iri else key
-                else:
-                    # Or its name relative to @vocab (step 18).
-                    term = self.vocab + key if self.vocab else None
-        return term
+    def _term_iri(self, source: dict[str, Any], key: str) -> str | Defined | None:
+        if key in KEYWORDS or key not in source:
+            term = self.terms.get(key)
+            return term.id if term is not None else UNDEF
+        if not self._accept_term(key):
+            return UNDEF
+        if key in self._defining:
+            raise CYCLIC_IRI_MAPPING
+
+        dfn = source[key]
+        if isinstance(dfn, str):
+            if not self._accept_term(dfn):
+                return UNDEF
+            return self._expand_term_iri(source, key, dfn, term_name=dfn == key)
+        if isinstance(dfn, dict):
+            rev = dfn.get(REV)
+            if rev:
+                return self._expand_term_iri(source, key, rev)
+            if ID in dfn:
+                idref = dfn[ID]
+                if idref is None:
+                    return None
+                return self._expand_term_iri(source, key, idref, term_name=idref == key)
+            if ":" in key:
+                return self._expand_term_iri(source, key, key, term_name=True)
+            return self.vocab + key if self.vocab else None
+        return None
 
     def _term_dict(self, term: Term, protected: bool = False) -> _TermSerialization:
         """

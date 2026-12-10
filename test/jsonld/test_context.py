@@ -512,6 +512,43 @@ def test_to_dict_keeps_whether_a_term_is_a_prefix(
     assert Context({"ex": definition}).to_dict() == {"ex": definition}
 
 
+def test_to_dict_preserves_prefix_when_shadowed_by_alias() -> None:
+    source = {
+        "p": {"@id": "http://example.org/stem", "@prefix": True},
+        "alias": "http://example.org/stem",
+    }
+    ctx = Context(source)
+    saved = ctx.to_dict()
+
+    assert saved == source
+    assert Context(saved).expand("p:x") == "http://example.org/stemx"
+
+
+def test_to_dict_preserves_prefix_attributes_when_shadowed_by_alias() -> None:
+    source = {
+        "p": {"@id": "http://example.org/", "@prefix": True, "@type": "@id"},
+        "alias": {"@id": "http://example.org/", "@type": "@id"},
+    }
+    ctx = Context(source)
+    reloaded = Context(ctx.to_dict())
+
+    assert reloaded.expand("p:x") == "http://example.org/x"
+    assert reloaded.terms["p"].type == "@id"
+
+
+def test_to_dict_preserves_redefined_prefix_when_shadowed_by_alias() -> None:
+    ctx = Context(
+        [
+            {"p": "http://example.org/"},
+            {"p": {"@id": "http://other.org/"}, "alias": "http://other.org/"},
+        ]
+    )
+    reloaded = Context(ctx.to_dict())
+
+    assert reloaded.terms["p"].id == "http://other.org/"
+    assert reloaded.expand("p:x") == "p:x"
+
+
 @pytest.mark.parametrize("extra", [{"@type": "@id"}, {"@language": "en"}])
 def test_a_written_prefix_with_more_entries_reads_back(extra: dict[str, Any]) -> None:
     g = Graph()
@@ -731,6 +768,11 @@ def test_invalid_remote_context():
         # A value that is the term's own name.
         {"a": {"@reverse": "a"}},
         {"ex": "http://example.org/", "ex:a": {"@type": "ex:a"}},
+        {"@vocab": "http://v/", "p": {"@id": "p", "@type": "p:x", "@prefix": True}},
+        {"a": "b", "b": "a", "t": "a:x"},
+        {"a": "b", "b": "a", "a:x": {}},
+        {"a:x": {}, "a": "b", "b": "a"},
+        {"ex": "ex:a", "ex:a": {}},
         # A ring in one context, though "a" is also in an earlier one.
         [{"@vocab": "http://example.org/", "a": "http://o/a"}, {"a": "c", "c": "a"}],
     ],
@@ -764,6 +806,30 @@ def test_a_cyclic_term_definition_in_a_document_is_an_error() -> None:
             {"a": f"{XSD}foo", "xsd": str(XSD)},
         ),
         ({"@vocab": "http://example.org/", "a": "a"}, {"a": "http://example.org/a"}),
+        (
+            {"@vocab": "http://v/", "p": {"@id": "p", "@prefix": True}, "t": "p:x"},
+            {"p": "http://v/p", "t": "http://v/px"},
+        ),
+        (
+            {"@vocab": "http://v/", "t": "p:x", "p": {"@id": "p", "@prefix": True}},
+            {"t": "http://v/px", "p": "http://v/p"},
+        ),
+        (
+            {"@vocab": "http://v/", "p": "p", "t": "p:x"},
+            {"p": "http://v/p", "t": "p:x"},
+        ),
+        (
+            {"@vocab": "http://v/", "p/": "p/", "t": "p/:x"},
+            {"p/": "http://v/p/", "t": "http://v/p/:x"},
+        ),
+        (
+            {"@vocab": "http://v/", "p": "p", "p:x": {}, "t": "p:x"},
+            {"p": "http://v/p", "p:x": "http://v/px", "t": "http://v/px"},
+        ),
+        (
+            {"@vocab": "http://v/", "p": {"@id": "p"}, "p:x": {}, "t": "p:x"},
+            {"p": "http://v/p", "p:x": "http://v/px", "t": "http://v/px"},
+        ),
     ],
 )
 def test_a_term_used_more_than_once_is_no_cycle(
@@ -773,6 +839,30 @@ def test_a_term_used_more_than_once_is_no_cycle(
     ctx = Context(source)
 
     assert {name: term.id for name, term in ctx.terms.items()} == expected
+
+
+def test_own_name_prefix_in_json_ld_1_0_is_no_cycle() -> None:
+    ctx = Context({"@vocab": "http://v/", "p": "p", "t": "p:x"}, version=1.0)
+
+    assert ctx.terms["p"].id == "http://v/p"
+    assert ctx.terms["t"].id == "http://v/px"
+    assert ctx.expand("p:x") == "http://v/px"
+
+
+def test_own_name_prefix_expands_in_document() -> None:
+    doc = {
+        "@context": {
+            "@vocab": "http://v/",
+            "p": {"@id": "p", "@prefix": True},
+            "t": "p:x",
+        },
+        "@id": "http://example.org/s",
+        "t": "a",
+        "p:y": "b",
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+
+    assert set(g.predicates()) == {URIRef("http://v/px"), URIRef("http://v/py")}
 
 
 @pytest.mark.parametrize(
@@ -828,6 +918,57 @@ def test_a_term_used_more_than_once_is_no_cycle(
         ),
         # A compact IRI that a prefix expands is not read as a term (step 6.4).
         ({"ex": "urn:", "urn:x": "ex:x"}, {"ex": "urn:", "urn:x": "urn:x"}),
+        (
+            {
+                "@vocab": "http://v/",
+                "ns": "http://example.org/",
+                "ex": "ns",
+                "ex:a": {},
+                "t": "ex:a",
+            },
+            {
+                "ns": "http://example.org/",
+                "ex": "http://example.org/",
+                "ex:a": "http://example.org/a",
+                "t": "http://example.org/a",
+            },
+        ),
+        (
+            {
+                "@vocab": "http://v/",
+                "ns": "http://example.org/",
+                "b": "ns",
+                "a": "b",
+                "a:x": {},
+                "t": "a:x",
+            },
+            {
+                "ns": "http://example.org/",
+                "b": "http://example.org/",
+                "a": "http://example.org/",
+                "a:x": "http://example.org/x",
+                "t": "http://example.org/x",
+            },
+        ),
+        (
+            {
+                "@vocab": "http://v/",
+                "ns": "http://example.org/",
+                "ex": {"@id": "ns"},
+                "ex:a": {},
+                "t": "ex:a",
+            },
+            {
+                "ns": "http://example.org/",
+                "ex": "http://example.org/",
+                "ex:a": "http://example.org/a",
+                "t": "http://example.org/a",
+            },
+        ),
+        (
+            [{"ex": "urn:"}, {"urn:": "http://evil/", "t": "ex:x"}],
+            {"ex": "urn:", "urn:": "http://evil/", "t": "urn:x"},
+        ),
     ],
 )
 def test_a_term_whose_value_is_another_term_has_that_terms_iri(
@@ -837,6 +978,24 @@ def test_a_term_whose_value_is_another_term_has_that_terms_iri(
     ctx = Context(source)
 
     assert {name: term.id for name, term in ctx.terms.items()} == expected
+
+
+def test_alias_of_compact_term_with_aliased_prefix_produces_same_predicate() -> None:
+    doc = {
+        "@context": {
+            "@vocab": "http://v/",
+            "ns": "http://example.org/",
+            "ex": "ns",
+            "ex:a": {},
+            "t": "ex:a",
+        },
+        "@id": "http://example.org/s",
+        "ex:a": "v1",
+        "t": "v2",
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+
+    assert set(g.predicates()) == {URIRef("http://example.org/a")}
 
 
 def test_file_source(tmp_path: Path) -> None:
@@ -1506,6 +1665,87 @@ def test_invalid_type_mapping(source: dict[str, Any], type_: Any) -> None:
     with pytest.raises(errors.JSONLDException) as exc_info:
         Context({**source, "p": term})
     assert isinstance(exc_info.value, errors.INVALID_TYPE_MAPPING)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"@vocab": "http://v/", "n": None, "p": {"@id": "http://v/p", "@type": "n"}},
+        {
+            "@vocab": "http://v/",
+            "n": {"@id": None},
+            "p": {"@id": "http://v/p", "@type": "n"},
+        },
+        [
+            {"n": None},
+            {"@vocab": "http://v/", "p": {"@id": "http://v/p", "@type": "n"}},
+        ],
+        [
+            {"n": "http://example.org/N"},
+            {
+                "@vocab": "http://v/",
+                "p": {"@id": "http://v/p", "@type": "n"},
+                "n": None,
+            },
+        ],
+        {
+            "@vocab": "http://v/",
+            "n": None,
+            "q": "n",
+            "p": {"@id": "http://v/p", "@type": "q"},
+        },
+        {
+            "@vocab": "http://v/",
+            "ex": "http://example.org/",
+            "ex:n": None,
+            "p": {"@id": "http://v/p", "@type": "ex:n"},
+        },
+        {
+            "@vocab": "http://v/",
+            "a/b": None,
+            "p": {"@id": "http://v/p", "@type": "a/b"},
+        },
+    ],
+)
+def test_null_term_is_invalid_type_mapping_with_vocab(
+    source: dict[str, Any] | list[dict[str, Any] | str | None],
+) -> None:
+    with pytest.raises(errors.JSONLDException) as exc_info:
+        Context(source)
+    assert isinstance(exc_info.value, errors.INVALID_TYPE_MAPPING)
+
+
+def test_null_term_type_mapping_raises_in_document() -> None:
+    doc = {
+        "@context": {
+            "@vocab": "http://v/",
+            "n": None,
+            "p": {"@id": "http://v/p", "@type": "n"},
+        },
+        "@id": "http://example.org/s",
+        "p": "v",
+    }
+    with pytest.raises(errors.JSONLDException) as exc_info:
+        Graph().parse(data=json.dumps(doc), format="json-ld")
+    assert isinstance(exc_info.value, errors.INVALID_TYPE_MAPPING)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"@vocab": "http://v/", "n": None, "p": "n"},
+        {"@vocab": "http://v/", "n": {"@id": None}, "p": "n"},
+        [{"n": None}, {"@vocab": "http://v/", "p": "n"}],
+        {"@vocab": "http://v/", "ex": "http://example.org/", "ex:n": None, "p": "ex:n"},
+    ],
+)
+def test_alias_of_null_term_preserves_null_with_vocab(
+    source: dict[str, Any] | list[dict[str, Any] | str | None],
+) -> None:
+    ctx = Context(source)
+
+    assert ctx.terms["p"].id is None
+    assert ctx.expand("p") is None
 
 
 def test_a_keyword_shaped_term_is_ignored_before_its_definition_is_checked() -> None:
