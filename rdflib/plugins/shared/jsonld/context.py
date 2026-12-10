@@ -37,6 +37,7 @@ from .keys import (
     INCLUDED,
     INDEX,
     JSON,
+    KEYWORDS,
     LANG,
     LIST,
     NEST,
@@ -80,6 +81,9 @@ URI_GEN_DELIMS = (":", "/", "?", "#", "[", "]", "@")
 _PLAIN_ABSOLUTE_PATH = re.compile(
     r"(?:/(?!\.\.?(?:[/?#]|$))[^/?#]+)*/?(?:\?[^#]+)?(?:#.+)?"
 )
+
+# The form of a keyword, "@"1*ALPHA (JSON-LD 1.1 API, IRI Expansion, step 2).
+_KEYWORD_FORM = re.compile(r"@[a-zA-Z]+")
 
 _ContextSourceType = Union[
     list[Union[dict[str, Any], str, None]], dict[str, Any], str, None
@@ -379,6 +383,9 @@ class Context:
 
     def resolve(self, curie_or_iri: str) -> str:
         iri = self.expand(curie_or_iri, False)
+        # A keyword alias expands to its keyword, which is not a reference.
+        if iri is not None and iri in KEYWORDS:
+            return iri
         # type error: Argument 1 to "isblank" of "Context" has incompatible type "Optional[str]"; expected "str"
         if self.isblank(iri):  # type: ignore[arg-type]
             # type error: Incompatible return value type (got "Optional[str]", expected "str")
@@ -403,10 +410,11 @@ class Context:
         if not self._accept_term(term_curie_or_iri):
             return ""
 
-        if use_vocab:
-            term = self.terms.get(term_curie_or_iri)
-            if term:
-                return term.id
+        term = self.terms.get(term_curie_or_iri)
+        # A term that is an alias of a keyword gives that keyword also without
+        # vocab (JSON-LD 1.1 API, IRI Expansion, step 4).
+        if term and (use_vocab or term.id in KEYWORDS):
+            return term.id
 
         is_term, pfx, local = self._prep_expand(term_curie_or_iri)
         if pfx == "_":
@@ -692,7 +700,11 @@ class Context:
             )
         else:
             if isinstance(dfn, str):
-                if not self._accept_term(dfn):
+                if (
+                    self.version >= 1.1
+                    and _KEYWORD_FORM.fullmatch(dfn)
+                    and dfn not in KEYWORDS
+                ):
                     return
                 idref = self._rec_expand(source, dfn)
             # type error: Argument 2 to "add_term" of "Context" has incompatible type "Optional[str]"; expected "str"
@@ -703,18 +715,16 @@ class Context:
                 override_protected=override_protected,
             )
 
-        if idref in NODE_KEYS:
+        for v in self._alias.values():
+            if name in v:
+                v.remove(name)
+        if idref in KEYWORDS:
             self._alias.setdefault(idref, []).append(name)
-        else:
-            # undo aliases that may have been inherited from parent context
-            for v in self._alias.values():
-                if name in v:
-                    v.remove(name)
 
     def _rec_expand(
         self, source: dict[str, Any], expr: str | None, prev: str | None = None
     ) -> str | None:
-        if expr == prev or expr in NODE_KEYS:
+        if expr == prev or expr in KEYWORDS:
             return expr
 
         nxt: str | None

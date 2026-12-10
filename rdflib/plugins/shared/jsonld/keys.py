@@ -2,7 +2,7 @@
 BASE = "@base"
 CONTAINER = "@container"
 CONTEXT = "@context"
-# DIRECTION = u'@direction'
+DIRECTION = "@direction"
 GRAPH = "@graph"
 ID = "@id"
 IMPORT = "@import"
@@ -29,7 +29,7 @@ KEYWORDS = frozenset(
         BASE,
         CONTAINER,
         CONTEXT,
-        "@direction",
+        DIRECTION,
         GRAPH,
         ID,
         IMPORT,
