@@ -49,6 +49,32 @@ XPath's `op:numeric-multiply` and `op:numeric-divide` define it and as `+` and
 `DATATYPE()`, `sameTerm()`, `DISTINCT` and joins on such computed values change
 accordingly.
 
+## JSON-LD value datatypes
+
+The JSON-LD parser expands the `@type` of a value object as JSON-LD 1.1
+requires ([JSON-LD 1.1 Processing Algorithms and API,
+§5.1.2](https://www.w3.org/TR/json-ld11-api/#expansion-algorithm), steps
+13.4.4.4 and 15.5), as other JSON-LD processors such as pyld do:
+
+- Without `@vocab`, a relative `@type` is resolved against the base IRI, which
+  `Graph.parse` takes from the source, else the current directory. So
+  `{"@value": "1", "@type": "Integer"}` in a local document without `@vocab`
+  gives the datatype `<file:///.../Integer>`, where RDFLib 7 gave the plain
+  literal `"1"`, or the integer 1 for `{"@value": 1, "@type": "Integer"}`.
+- A `@type` that has the form of a keyword but isn't one, such as `"@foo"`, is
+  ignored, so the value is read as if it had no `@type`. RDFLib 7 gave the
+  literal the datatype `URIRef('')`.
+- A `@type` that is not an IRI once expanded raises
+  `JSONLDException("invalid typed value")`. Examples are a keyword other than
+  `@json`, such as `{"@value": "v", "@type": "@id"}`, a blank node identifier
+  such as `"_:b"`, an array of IRIs, and a relative IRI when there is neither
+  `@vocab` nor a base IRI. RDFLib 7 read such a value as a literal without a
+  datatype, or with the keyword appended to `@vocab`, the blank node
+  identifier or the array as its datatype.
+
+To avoid these changes, remove `@type`, or give it as an IRI, a compact
+IRI, or a term that expands to one.
+
 ## Infinite and NaN doubles
 
 A [`Literal`][rdflib.term.Literal] made from an infinite or NaN float, or
@@ -74,6 +100,32 @@ N-Triples, N-Quads, RDF/XML, TriX, HexT, Patch and SPARQL results change.
   RDFLib 8 reads such data back as `INF` and `NaN`, but can't find or remove
   it by value. To migrate such a store, export its data with RDFLib 8 and load
   it into a new store.
+
+## JSON-LD numbers with and without orjson
+
+The JSON-LD parser now reads JSON with the `json` module also when
+[orjson](https://pypi.org/project/orjson/) is installed, so a document gives
+the same RDF either way:
+
+- An integer outside 64 bits keeps all its digits, as it did without orjson.
+  With orjson it was read as a float, so `999999999999999999999` became the
+  double `1e+21` and `-9223372036854775809` the integer
+  `-9223372036854775808`. In the text of an `"@type": "@json"` value, numbers
+  are written as ECMAScript writes them ([JSON-LD 1.1, section
+  10.2](https://www.w3.org/TR/json-ld11/#the-rdf-json-datatype)), so such an
+  integer is rounded to the nearest double there, as in pyld:
+  `18446744073709551617` gives `18446744073709552000`.
+- `NaN`, `Infinity`, `-Infinity` and a number beyond the double range, such as
+  `1e400` or an integer of 400 digits, raise `ValueError`, as they did with
+  orjson. Without orjson they were read as the doubles `NaN`, `INF` and
+  `-INF`. Such a number in an `"@type": "@json"` value raises `ValueError` too,
+  also when it comes from a Python object passed to the parser, where RDFLib 7
+  wrote `NaN`, `Infinity`, `null` or all the digits of an integer. As a plain
+  value in such a Python object, it still gives the double `INF`, `-INF` or
+  `NaN`.
+- Text that is not valid JSON, or not UTF-8 unless the caller gives another
+  encoding, raises the `json` module's errors, such as `json.JSONDecodeError`
+  or `UnicodeDecodeError`, also when orjson is installed.
 
 ## Literals always have a datatype
 
@@ -139,6 +191,18 @@ In SPARQL, `STRLANG` accepts an `xsd:string` literal. The W3C tests
 `strlang03-rdf11`, `distinct-2` and `distinct-9`, which were updated for
 RDF 1.1, pass.
 
+## JSON-LD error codes
+
+The JSON-LD error codes in `rdflib.plugins.shared.jsonld.errors`, such as
+`INVALID_CONTEXT_ENTRY`, are now subclasses of `JSONLDException` instead of
+shared instances of it, so each error raises a new exception. A caught
+exception is therefore never the same object as the code: replace
+`e is errors.INVALID_CONTEXT_ENTRY` or `e == errors.INVALID_CONTEXT_ENTRY` with
+`isinstance(e, errors.INVALID_CONTEXT_ENTRY)`, or catch the code with
+`except errors.INVALID_CONTEXT_ENTRY`. The message is the error code, as
+before, and the `code` attribute also holds it, so
+`str(errors.INVALID_CONTEXT_ENTRY)` becomes `errors.INVALID_CONTEXT_ENTRY.code`.
+
 ## Turtle serialization
 
 `format="turtle"`, and its aliases `ttl` and `text/turtle`, now select the
@@ -183,3 +247,140 @@ no longer used, and nothing reports it, so rename such overrides:
 
 `getQName` keeps its name. It was already deprecated in RDFLib 7 and still
 warns; use `get_pname` instead.
+
+## JSON-LD language tags
+
+The JSON-LD parser now drops only a value whose language tag is ill-formed,
+such as `en_US`, and warns about it, where RDFLib 7 raised `ValueError` part
+way through the parse, leaving the triples added before it.
+
+## JSON-LD prefixes
+
+The JSON-LD parser and serializer use a term as the prefix of a compact IRI
+only if JSON-LD 1.1 makes it a prefix ([JSON-LD 1.1 Processing Algorithms and
+API, §4.2.2](https://www.w3.org/TR/json-ld11-api/#create-term-definition),
+steps 14.2.5 and 25): a simple term definition whose IRI ends with a
+gen-delim character such as `/` or `#` or is a blank node identifier, or an
+expanded term definition with `"@prefix": true`. RDFLib 7 used any term whose
+IRI ends with a gen-delim, and inside a context any term at all.
+
+- With `{"ex": {"@id": "http://example.org/"}}` in a context, `ex:foo` is now
+  the absolute IRI `ex:foo`, as for other JSON-LD processors, not
+  `http://example.org/foo`, and the serializer writes full IRIs rather than
+  `ex:` compact IRIs. Add `"@prefix": true` to such a term definition, or
+  write it as a string, to keep it a prefix.
+- With `{"ex": "http://example.org/ex"}`, RDFLib 7 already read the key
+  `ex:foo` as an absolute IRI and the serializer already wrote full IRIs.
+  Only a value in the context, such as `"t": "ex:foo"`, changes: `t` now
+  means `ex:foo`, not `http://example.org/exfoo`.
+- With `version=1.0`, the parser expands a compact IRI with any term, as
+  JSON-LD 1.0 does.
+
+## Invalid JSON-LD term definitions
+
+The JSON-LD parser and serializer, and `Context`, raise `JSONLDException`
+for these term definitions in a context, which JSON-LD 1.1 does not allow
+([JSON-LD 1.1 Processing Algorithms and API,
+§4.2.2](https://www.w3.org/TR/json-ld11-api/#create-term-definition)).
+RDFLib 7 accepted them.
+
+- "invalid type mapping" (step 12): an `@type` that is not a string, or is not
+  `@id`, `@json`, `@none` or `@vocab` and does not expand to an IRI. Examples
+  are `"@type": "x"` without `@vocab`, a blank node identifier such as
+  `"_:b"`, and another keyword such as `"@type"`. RDFLib 7 read the values of
+  such a term as strings or with a broken datatype. `"@type": null` is still
+  accepted.
+- "invalid term definition" (step 25.1): `@prefix` on a term whose name
+  contains `:` or `/`, such as `"ex:a"`. RDFLib 7 used such a term as a
+  prefix. Also `"@prefix": true` on a term whose IRI is a keyword, such as
+  `"@id": "@type"` (step 25.3).
+- "invalid @prefix value" (step 25.2): an `@prefix` that is not `true` or
+  `false`, such as `"true"`. RDFLib 7 ignored the value.
+- "invalid container mapping" (step 19): an `@container` that is not one of
+  the keywords or combinations step 19.1 lists, such as `["@list", "@set"]`,
+  `["@id", "@type"]` or `["@id", "@id"]`. With `version=1.0`, only `@index`,
+  `@language`, `@list` and `@set` are allowed, and not as an array (step
+  19.2). RDFLib 7 read the values of a term with `["@list", "@set"]` as a
+  list. `"@container": null` and, in JSON-LD 1.1, `"@container": []` are
+  still accepted as no container.
+- "invalid reverse property" (step 13.5): an `@reverse` term whose
+  `@container` is not `@set` or `@index`, such as `@list`. RDFLib 7 made the
+  list node the subject of the reverse property.
+- "invalid type mapping" (step 19.4.2): an `@type` other than `@id` or
+  `@vocab` on a term whose `@container` includes `@type`. `"@type": null` is
+  still accepted.
+
+A term whose name starts with `@` but does not have the form of a keyword
+(`@` and letters only), such as `@foo1` or `@foo-bar`, is now a term like any
+other, so these checks apply to it. RDFLib 7 ignored such a term.
+
+To load such a context, fix the term definition: give `@type` as an IRI or a
+compact IRI, or as `@id` or `@vocab` on a term with an `@type` container;
+give `@prefix` as `true` or `false`, or remove it from the term; and give the
+term a container that step 19.1 allows, or on an `@reverse` term `@set`,
+`@index` or none.
+
+`Context.to_dict()` now writes a single container as a string, such as
+`"@container": "@list"`, where RDFLib 7 wrote `["@list"]`. It does so in
+JSON-LD 1.1 too, so that a context RDFLib writes can also be read with
+`version=1.0`, where step 19.2 allows no array. Code that reads the output of
+`to_dict()` should accept both forms, as JSON-LD does.
+
+## JSON-LD `@graph` containers and graph objects
+
+The JSON-LD parser now puts each value of a term with `"@container": "@graph"`
+in its own blank-node named graph, as [JSON-LD 1.1 Processing Algorithms and
+API, expansion step 13.12](https://www.w3.org/TR/json-ld11-api/#expansion-algorithm)
+requires, and the property points at that graph. RDFLib 7 put these nodes in
+the default graph. The W3C Verifiable Credentials context declares `proof` and
+`verifiableCredential` this way.
+
+A plain [`Graph`][rdflib.graph.Graph] shows only its own triples, so it no
+longer shows the nodes under such terms. For an array value,
+`g.value(vc, proof)` on a `Graph` returned the proof node itself, such as
+`ex:pr`; it now returns the blank-node graph name, so code that looked up
+the proof's properties in the `Graph` finds none. Parse into a
+[`Dataset`][rdflib.graph.Dataset] to keep them, and use
+`Dataset.graph(name)` with the property's object to read one value's graph.
+`Dataset(default_union=True)` also shows the union of the graphs, so the
+nodes stay visible there.
+
+The same now holds for a graph object without `@id`, a map with only
+`@graph` (and `@index` or `@context`) as its entries, wherever it is not the
+whole top-level document: as a property value, inside another graph or
+`@graph` container value, or as an item of a top-level array. A top-level map
+with entries besides `@graph`, such as `@type` or a property, is a node too,
+and its `@graph` is the named graph of that node. Each such graph is named
+by a new blank node, as [JSON-LD 1.1, Graph
+Objects](https://www.w3.org/TR/json-ld11/#graph-objects) says; RDFLib 7 put
+its nodes in the enclosing graph. A top-level map whose only entry besides
+`@context` is `@graph` still holds the default graph.
+
+For example, a top-level array of documents that each have only
+`@context` and `@graph`, such as
+`[{"@context": {...}, "@graph": [...]}]`, now parses to an empty plain
+`Graph`: each array item is a graph object with its own blank-node graph.
+Parse it into a `Dataset` to keep its nodes.
+
+## SPARQL solutions that bind no variable
+
+Iterating a SELECT [`Result`][rdflib.query.Result] now yields a row for a
+solution that binds no variable, as `len()`, `bool()`, `bindings` and the
+results serializers already counted it. Such a row holds `None` for every
+variable. RDFLib 7 iterated no row for it. Queries that give such a solution
+include:
+
+- the empty group pattern, so `SELECT ?x WHERE {}` gives `(None,)`;
+- an aggregate without `GROUP BY` over no matches, such as
+  `SELECT (MAX(?o) AS ?m) WHERE { ?s <urn:p> ?o }` on a graph without
+  `<urn:p>`;
+- `GROUP BY` over no solutions, such as `SELECT ?s (COUNT(?o) AS ?n) WHERE
+  { ?s <urn:p> ?o } GROUP BY ?s`;
+- a pattern that is only an `OPTIONAL`, such as
+  `SELECT ?o WHERE { OPTIONAL { <urn:s> <urn:p> ?o } }`, when it does not
+  match;
+- a projected expression that raises an error, when no other variable is
+  bound.
+
+Code that used an empty iteration to mean "no match" should skip rows whose
+values are `None`.
