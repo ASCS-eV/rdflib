@@ -55,7 +55,7 @@ from rdflib.term import (
 )
 
 from ..shared.jsonld.context import _KEYWORD_FORM, NODE_KEYS, UNDEF, Context, Term
-from ..shared.jsonld.errors import INVALID_TYPED_VALUE
+from ..shared.jsonld.errors import INVALID_LANGUAGE_MAP_VALUE, INVALID_TYPED_VALUE
 from ..shared.jsonld.keys import (
     CONTEXT,
     DIRECTION,
@@ -438,8 +438,11 @@ class Parser:
         else:
             graph = dataset
 
+        # Expansion unwraps only a top-level map whose only entry is @graph, so
+        # that graph is the default graph; any other graph object names a graph.
+        default_graph = isinstance(data, dict) and self._has_only_graph(context, data)
         for node in resources:
-            self._add_to_graph(dataset, graph, context, node, topcontext)
+            self._add_to_graph(dataset, graph, context, node, topcontext, default_graph)
 
         return graph
 
@@ -450,19 +453,18 @@ class Parser:
         context: Context,
         node: Any,
         topcontext: bool = False,
+        default_graph: bool = False,
     ) -> Optional[Node]:
         if not isinstance(node, dict):
             # type error: Return value expected
             return  # type: ignore[return-value]
 
-        if not topcontext:
-            context = self._local_context(context, node)
+        _, context = self._node_context(context, node, topcontext)
 
-        if context.get_value(node):
-            return None
-
-        # type error: Incompatible types in assignment (expression has type "Optional[Context]", variable has type "Context")
-        context = context.get_context_for_type(node)  # type: ignore[assignment]
+        # A value object, even with a falsy @value such as 0, is not a node.
+        if any(k in node for k in context.get_keys(VALUE)):
+            # type error: Return value expected
+            return  # type: ignore[return-value]
 
         id_val = context.get_id(node)
 
@@ -478,9 +480,6 @@ class Parser:
             if self.skolemize:
                 subj = subj.skolemize()
 
-        # NOTE: crude way to signify that this node might represent a named graph
-        no_id = id_val is None
-
         for key, obj in node.items():
             if key == CONTEXT or key in context.get_keys(ID):
                 continue
@@ -495,10 +494,18 @@ class Parser:
                         rkey,
                         robj,
                         reverse=True,
-                        no_id=no_id,
+                        default_graph=default_graph,
                     )
             else:
-                self._key_to_graph(dataset, graph, context, subj, key, obj, no_id=no_id)
+                self._key_to_graph(
+                    dataset,
+                    graph,
+                    context,
+                    subj,
+                    key,
+                    obj,
+                    default_graph=default_graph,
+                )
 
         return subj
 
@@ -531,7 +538,7 @@ class Parser:
         key: str,
         obj: Any,
         reverse: bool = False,
-        no_id: bool = False,
+        default_graph: bool = False,
     ) -> None:
         if isinstance(obj, list):
             obj_nodes = obj
@@ -542,13 +549,17 @@ class Parser:
         term = context.terms.get(key)
         if term:
             term_id = term.id
+            if term_id is None and key not in (TYPE, GRAPH, SET, INCLUDED, NEST):
+                return
             if LIST in term.container:
                 term_context, obj_nodes = self._to_list_nodes(
                     context.get_context_for_term(term), term, obj
                 )
             elif term.type == JSON:
                 obj_nodes = [self._to_typed_json_value(obj)]
-            elif isinstance(obj, dict):
+            elif isinstance(obj, dict) and not (
+                context.version >= 1.1 and GRAPH in term.container
+            ):
                 obj_nodes = self._parse_container(context, term, obj)
         else:
             term_id = None
@@ -561,7 +572,7 @@ class Parser:
             # (JSON-LD 1.1 API, Deserialize JSON-LD to RDF, step 1.1).
             if subj is None:
                 return
-            if dataset.context_aware and not no_id:
+            if dataset.context_aware and not default_graph:
                 # type error: "Graph" has no attribute "get_context"
                 subgraph = dataset.get_context(subj)  # type: ignore[attr-defined]
             else:
@@ -594,18 +605,70 @@ class Parser:
                         continue
                     subcontext = context.get_context_for_type(obj)
                     # type error: Argument 3 to "_key_to_graph" of "Parser" has incompatible type "Optional[Context]"; expected "Context"
-                    self._key_to_graph(dataset, graph, subcontext, subj, nkey, nobj)  # type: ignore[arg-type]
+                    self._key_to_graph(
+                        dataset,
+                        graph,
+                        subcontext,  # type: ignore[arg-type]
+                        subj,
+                        nkey,
+                        nobj,
+                        default_graph=default_graph,
+                    )
             return
 
         pred_uri = term.id if term else context.expand(key)
-
         if not pred_uri or pred_uri in KEYWORDS:
             return
 
+        outer_context = context
         if term_context is not None:
             context = term_context
         else:
             context = context.get_context_for_term(term)
+
+        obj_items: list[tuple[Context, Any]]
+        if (
+            term
+            and context.version >= 1.1
+            and GRAPH in term.container
+            and (ID in term.container or INDEX in term.container)
+            and isinstance(obj, dict)
+        ):
+            # Expansion step 13.8.3.6 expands each map value before step
+            # 13.8.3.7.1 wraps non-graph objects and step 13.8.3.7.4 adds @id.
+            obj_items = []
+            for k, values in obj.items():
+                for item_ctx, o in self._expand_array_items(
+                    context, term, values if isinstance(values, list) else [values]
+                ):
+                    if self._expands_to_null(item_ctx, o):
+                        continue
+                    is_graph, has_id = self._graph_object_info(item_ctx, o)
+                    gobj = o if is_graph else {GRAPH: o}
+                    if (
+                        ID in term.container
+                        and k not in outer_context.get_keys(NONE)
+                        and not has_id
+                    ):
+                        gobj = {ID: outer_context.resolve(k) or k, **gobj}
+                    obj_items.append((item_ctx, gobj))
+        else:
+            obj_items = self._expand_array_items(context, term, obj_nodes)
+
+            if (
+                term
+                and context.version >= 1.1
+                and GRAPH in term.container
+                and ID not in term.container
+                and INDEX not in term.container
+            ):
+                # Expansion step 13.12 makes each value a graph object, even
+                # one that already is.
+                obj_items = [
+                    (item_ctx, {GRAPH: o})
+                    for item_ctx, o in obj_items
+                    if not self._expands_to_null(item_ctx, o)
+                ]
 
         if term and term.reverse:
             reverse = not reverse
@@ -619,13 +682,11 @@ class Parser:
         else:
             pred = URIRef(pred_uri)
 
-        for item_context, obj_node in self._expand_array_items(
-            context, term, obj_nodes
-        ):
+        for item_ctx, obj_node in obj_items:
             if subj is None:
-                self._add_nested_nodes(dataset, graph, item_context, term, obj_node)
+                self._add_nested_nodes(dataset, graph, item_ctx, term, obj_node)
                 continue
-            obj = self._to_object(dataset, graph, item_context, term, obj_node)
+            obj = self._to_object(dataset, graph, item_ctx, term, obj_node)
             if obj is None:
                 continue
             if reverse:
@@ -667,47 +728,20 @@ class Parser:
             for lang, values in obj.items():
                 if not isinstance(values, list):
                     values = [values]
-                if lang in context.get_keys(NONE):
-                    # A string under @none is a value object without a language,
-                    # so neither the default language nor term coercion applies.
-                    # Other (invalid) items keep their old handling.
-                    obj_nodes += [
-                        (v, None) if isinstance(v, str) else v for v in values
-                    ]
-                else:
-                    obj_nodes += [(v, lang) for v in values]
+                # A string under @none is a value object without a language,
+                # so neither the default language nor term coercion applies.
+                language = None if lang in context.get_keys(NONE) else lang
+                for v in values:
+                    if v is None:
+                        continue
+                    if not isinstance(v, str):
+                        raise INVALID_LANGUAGE_MAP_VALUE
+                    obj_nodes.append((v, language))
             return obj_nodes
 
         v11 = context.version >= 1.1
 
-        # Anonymous graph-map entries need an ID to keep their contents in
-        # a named graph instead of the default graph.
-        if v11 and GRAPH in term.container and ID in term.container:
-            return [
-                (
-                    dict({ID: BNode().n3(), GRAPH: o})
-                    if k in context.get_keys(NONE)
-                    else dict({ID: k, GRAPH: o})
-                    if isinstance(o, dict)
-                    else o
-                )
-                for k, values in obj.items()
-                for o in (values if isinstance(values, list) else [values])
-                if o is not None
-            ]
-
-        elif v11 and GRAPH in term.container and INDEX in term.container:
-            return [
-                dict({ID: BNode().n3(), GRAPH: o})
-                for values in obj.values()
-                for o in (values if isinstance(values, list) else [values])
-                if o is not None
-            ]
-
-        elif v11 and GRAPH in term.container:
-            return [dict({GRAPH: obj})]
-
-        elif v11 and ID in term.container:
+        if v11 and ID in term.container:
             return [
                 (
                     dict({ID: k}, **o)
@@ -766,6 +800,25 @@ class Parser:
         return Context(base=context.doc_base)
 
     @classmethod
+    def _node_context(
+        cls,
+        context: Context,
+        node: dict[str, Any],
+        topcontext: bool = False,
+    ) -> tuple[Context, Context]:
+        local_ctx = context if topcontext else cls._local_context(context, node)
+        type_ctx = local_ctx.get_context_for_type(node)
+        if type_ctx is None:
+            return local_ctx, local_ctx
+        if (
+            local_ctx.propagate is False
+            and type_ctx is local_ctx.parent
+            and any(k in node for k in local_ctx.get_keys(VALUE))
+        ):
+            return local_ctx, local_ctx
+        return local_ctx, type_ctx
+
+    @classmethod
     def _object_context(cls, context: Context, obj: dict[str, Any]) -> Context:
         if CONTEXT in obj:
             context = cls._local_context(context, obj)
@@ -778,22 +831,28 @@ class Parser:
         """Whether expansion turns ``obj`` into null (Expansion steps 15.3, 18)."""
         if not isinstance(obj, dict):
             return obj is None
-        context = cls._local_context(context, obj)
+        local_ctx, context = cls._node_context(context, obj)
         # Step 13.3 drops a key that is neither a keyword nor expands to an IRI;
-        # step 13.4.9.1 drops @direction in JSON-LD 1.0.
+        # steps 13.4.6.1 and 13.4.9.1 drop @included and @direction in JSON-LD 1.0.
         keys = {
             k
             for k in obj
-            if k in NODE_KEYS
-            or k == INDEX
-            or (k == DIRECTION and context.version >= 1.1)
-            or (k != CONTEXT and context.expand(k))
+            if k != CONTEXT
+            and not (
+                context.version < 1.1
+                and (
+                    k in context.get_keys(INCLUDED) or k in context.get_keys(DIRECTION)
+                )
+            )
+            and (k in NODE_KEYS or k == INDEX or k == DIRECTION or context.expand(k))
         }
         if keys & set(context.get_keys(VALUE)):
             value = context.get_value(obj)
-            return context.get_type(obj) not in context.get_keys(JSON) and (
+            return local_ctx.get_type(obj) not in local_ctx.get_keys(JSON) and (
                 value is None or value == []
             )
+        if keys & set(context.get_keys(SET)):
+            return cls._expands_to_null(context, context.get_set(obj))
         return bool(keys) and keys <= set(context.get_keys(LANG))
 
     @staticmethod
@@ -804,6 +863,109 @@ class Parser:
         otype.append(k)
         o[TYPE] = otype
         return o
+
+    @classmethod
+    def _inspect_graph_node(
+        cls,
+        context: Context,
+        node: dict[str, Any],
+        allowed: tuple[str, ...],
+        in_reverse: bool = False,
+    ) -> tuple[bool, bool, bool]:
+        has_graph = False
+        has_id = False
+        disallowed_keywords = (
+            ID,
+            TYPE,
+            INDEX,
+            LANG,
+            VALUE,
+            LIST,
+            SET,
+            *((INCLUDED, DIRECTION) if context.version >= 1.1 else ()),
+        )
+        for key, value in node.items():
+            if key == CONTEXT:
+                continue
+            if key in context.get_keys(GRAPH):
+                if GRAPH not in allowed:
+                    return False, False, False
+                has_graph = True
+                continue
+            if context.version >= 1.1 and key in context.get_keys(NEST):
+                # Nested entries become entries of the node itself (step 14).
+                if in_reverse:
+                    return False, False, False
+                values = value if isinstance(value, list) else [value]
+                for v in values:
+                    if not isinstance(v, dict):
+                        return False, False, False
+                    ok, nested_graph, nested_id = cls._inspect_graph_node(
+                        context, v, allowed
+                    )
+                    if not ok:
+                        return False, False, False
+                    has_graph = has_graph or nested_graph
+                    has_id = has_id or nested_id
+                continue
+            if key in context.get_keys(REV):
+                # @reverse adds an entry only for what its value keeps (step
+                # 13.4.13).
+                if in_reverse or not isinstance(value, dict):
+                    return False, False, False
+                ok, _, _ = cls._inspect_graph_node(context, value, (), in_reverse=True)
+                if not ok:
+                    return False, False, False
+                continue
+            if key in context.get_keys(ID):
+                if ID not in allowed:
+                    return False, False, False
+                has_id = True
+                continue
+            if any(key in context.get_keys(kw) for kw in allowed):
+                continue
+            if any(key in context.get_keys(kw) for kw in disallowed_keywords):
+                return False, False, False
+            if context.version < 1.1 and (
+                key in context.get_keys(INCLUDED) or key in context.get_keys(DIRECTION)
+            ):
+                continue
+            # Expansion drops a key that is neither a keyword nor expands to
+            # an IRI (step 13.3); drop it before reading its value.
+            if not context.expand(key):
+                continue
+            term = context.terms.get(key)
+            # Expansion drops a null value (step 13.10), read with the term's
+            # property-scoped context (steps 3 and 8); the value of a @json
+            # term is a JSON literal as it is (steps 13.6, 15.2).
+            if not (term and term.type == JSON) and cls._expands_to_null(
+                context.get_context_for_term(term), value
+            ):
+                continue
+            return False, False, False
+        return True, has_graph, has_id
+
+    @classmethod
+    def _graph_object_info(cls, context: Context, obj: Any) -> tuple[bool, bool]:
+        if not isinstance(obj, dict):
+            return False, False
+        if CONTEXT not in obj and context.propagate is False and context.parent:
+            local_ctx = context.parent
+        else:
+            local_ctx = cls._local_context(context, obj)
+        only_allowed, has_graph, has_id = cls._inspect_graph_node(
+            local_ctx, obj, (GRAPH, ID, INDEX)
+        )
+        if only_allowed and has_graph:
+            return True, has_id
+        return False, False
+
+    @classmethod
+    def _has_only_graph(cls, context: Context, node: dict[str, Any]) -> bool:
+        """Whether expanding ``node`` leaves only its ``@graph`` entry
+        (JsonLdProcessor expand() step 8.1)."""
+        only_allowed, _, _ = cls._inspect_graph_node(context, node, (GRAPH,))
+        return only_allowed
 
     def _to_object(
         self,
@@ -816,9 +978,6 @@ class Parser:
     ) -> Optional[Node]:
         if isinstance(node, tuple):
             value, lang = node
-            if value is None:
-                # type error: Return value expected
-                return  # type: ignore[return-value]
             return _lang_literal(value, lang)
 
         coerced = False  # a value of a term with a type mapping
@@ -862,16 +1021,16 @@ class Parser:
                     lang = context.language
                 return _lang_literal(node, lang)
 
-        local_context = self._local_context(context, node)
-        lang = local_context.get_language(node)
-        datatype = None if lang else local_context.get_type(node)
-        value = local_context.get_value(node)
-        if isinstance(datatype, str) and datatype in local_context.get_keys(JSON):
+        local_ctx, value_ctx = self._node_context(context, node)
+        lang = value_ctx.get_language(node)
+        datatype = None if lang else local_ctx.get_type(node)
+        value = value_ctx.get_value(node)
+        if isinstance(datatype, str) and datatype in local_ctx.get_keys(JSON):
             node = self._to_typed_json_value(value)
             datatype = node[TYPE]
             value = node[VALUE]
 
-        if lang or any(k in node for k in local_context.get_keys(VALUE)):
+        if lang or any(k in node for k in value_ctx.get_keys(VALUE)):
             if value is None:
                 return None
             # pyld reads an empty array of types as no @type.
@@ -897,9 +1056,9 @@ class Parser:
                 if _KEYWORD_FORM.fullmatch(datatype):
                     datatype = None
                 else:
-                    iri = local_context.expand(datatype)
-                    if not (iri or coerced or datatype in local_context.terms):
-                        iri = local_context.resolve_iri(datatype)
+                    iri = local_ctx.expand(datatype)
+                    if not (iri or coerced or datatype in local_ctx.terms):
+                        iri = local_ctx.resolve_iri(datatype)
                     datatype = iri
                 if datatype is not None and not _SCHEME.match(datatype):
                     raise INVALID_TYPED_VALUE
