@@ -51,3 +51,7 @@ class INVALID_REVERSE_PROPERTY(JSONLDException):
 
 class INVALID_TYPED_VALUE(JSONLDException):
     code = "invalid typed value"
+
+
+class INVALID_LANGUAGE_MAP_VALUE(JSONLDException):
+    code = "invalid language map value"
