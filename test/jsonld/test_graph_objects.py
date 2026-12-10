@@ -147,9 +147,6 @@ def _quads_as_graph(ds: Dataset) -> Graph:
             {"@context": {"ix": "@index"}, "ix": "i", "@graph": ALICE},
             f"{ALICE_NQ} _:g .",
             id="top-level-index-alias",
-            marks=pytest.mark.xfail(
-                reason="Context does not define an alias of @index", strict=True
-            ),
         ),
         pytest.param(
             {"@language": "en", "@graph": ALICE},
@@ -244,6 +241,230 @@ def _quads_as_graph(ds: Dataset) -> Graph:
             f"{ALICE_NQ} <http://example.org/g> .",
             id="graph-id-map",
         ),
+        pytest.param(
+            {"ignored": {"@context": 42}, "http://example.org/p": "v"},
+            '_:s <http://example.org/p> "v" .',
+            id="ignored-key-invalid-context",
+        ),
+        pytest.param(
+            {"ignored": {"@context": 42}, "@graph": ALICE},
+            f"{ALICE_NQ} .",
+            id="top-level-ignored-key-invalid-context",
+        ),
+        pytest.param(
+            {
+                "@context": {"@vocab": "http://example.org/", "ignored": None},
+                "ignored": {"@context": 42},
+                "@graph": ALICE,
+            },
+            f"{ALICE_NQ} .",
+            id="top-level-nulled-term-invalid-context",
+        ),
+        pytest.param(
+            {
+                "@context": {"@version": 1.1},
+                "@nest": {"ignored": {"@context": 42}},
+                "@graph": ALICE,
+            },
+            f"{ALICE_NQ} .",
+            id="top-level-nested-ignored-key-invalid-context",
+        ),
+        pytest.param(
+            {
+                "@reverse": {"ignored": {"@context": 42}},
+                "@graph": ALICE,
+            },
+            f"{ALICE_NQ} .",
+            id="top-level-reverse-ignored-key-invalid-context",
+        ),
+        pytest.param(
+            {
+                "@context": {"@version": 1.1},
+                "@nest": {"@language": "en"},
+                "@graph": ALICE,
+            },
+            f"{ALICE_NQ} _:g .",
+            id="top-level-nested-language",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@id"],
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {
+                    "http://example.org/g": {
+                        "@context": {"g": "@graph"},
+                        "g": ALICE,
+                    }
+                },
+            },
+            "<http://example.org/s> <http://example.org/p> <http://example.org/g> .\n"
+            f"{ALICE_NQ} <http://example.org/g> .",
+            id="graph-id-map-local-graph-alias",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@index"],
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {
+                    "i": {
+                        "@context": {"g": "@graph"},
+                        "g": ALICE,
+                    }
+                },
+            },
+            f"<http://example.org/s> <http://example.org/p> _:g .\n{ALICE_NQ} _:g .",
+            id="graph-index-map-local-graph-alias",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@id"],
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {
+                    "http://example.org/g": {
+                        "@graph": ALICE,
+                        "ignored": {"@context": 42},
+                        "http://example.org/empty": None,
+                    }
+                },
+            },
+            "<http://example.org/s> <http://example.org/p> <http://example.org/g> .\n"
+            f"{ALICE_NQ} <http://example.org/g> .",
+            id="graph-id-map-ignored-and-null-entries",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@id"],
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {
+                    "http://example.org/k": {
+                        "@context": {"g": "@graph", "id": "@id"},
+                        "id": "http://example.org/g",
+                        "g": ALICE,
+                    }
+                },
+            },
+            "<http://example.org/s> <http://example.org/p> <http://example.org/g> .\n"
+            f"{ALICE_NQ} <http://example.org/g> .",
+            id="graph-id-map-local-graph-and-id-alias",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "ex": "http://example.org/",
+                    "p": {
+                        "@id": "ex:p",
+                        "@container": ["@graph", "@id"],
+                    },
+                },
+                "@id": "ex:s",
+                "p": {
+                    "ex:g": {
+                        "@context": {
+                            "ex": "http://other.example/",
+                            "g": "@graph",
+                        },
+                        "g": {"@id": "ex:a", "ex:q": "x"},
+                    }
+                },
+            },
+            "<http://example.org/s> <http://example.org/p> <http://example.org/g> .\n"
+            '<http://other.example/a> <http://other.example/q> "x" <http://example.org/g> .',
+            id="graph-id-map-key-resolved-in-outer-context",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@id"],
+                        "@context": {"g": "@graph"},
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {"http://example.org/g": {"g": ALICE}},
+            },
+            "<http://example.org/s> <http://example.org/p> <http://example.org/g> .\n"
+            f"{ALICE_NQ} <http://example.org/g> .",
+            id="graph-id-map-property-scoped-graph-alias",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@id"],
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {
+                    "http://example.org/g": {
+                        "@id": "http://example.org/inner",
+                        "@graph": ALICE,
+                        "http://example.org/meta": "m",
+                    }
+                },
+            },
+            "<http://example.org/s> <http://example.org/p> <http://example.org/g> .\n"
+            '<http://example.org/inner> <http://example.org/meta> "m" <http://example.org/g> .\n'
+            f"{ALICE_NQ} <http://example.org/inner> .",
+            id="graph-id-map-node-with-graph-property-still-wrapped",
+        ),
+        pytest.param(
+            {
+                "@context": {
+                    "@version": 1.1,
+                    "p": {
+                        "@id": "http://example.org/p",
+                        "@container": ["@graph", "@index"],
+                    },
+                },
+                "@id": "http://example.org/s",
+                "p": {
+                    "i": {
+                        "@context": {"items": "@set"},
+                        "items": [
+                            ALICE,
+                            {
+                                "@id": "http://example.org/bob",
+                                "http://example.org/name": "Bob",
+                            },
+                        ],
+                    }
+                },
+            },
+            "<http://example.org/s> <http://example.org/p> _:g1 .\n"
+            "<http://example.org/s> <http://example.org/p> _:g2 .\n"
+            f"{ALICE_NQ} _:g1 .\n"
+            '<http://example.org/bob> <http://example.org/name> "Bob" _:g2 .',
+            id="graph-index-map-local-set-alias",
+        ),
     ],
 )
 def test_graph_object_graph_name(data: Any, expected: str) -> None:
@@ -252,6 +473,26 @@ def test_graph_object_graph_name(data: Any, expected: str) -> None:
     assert isomorphic(_quads_as_graph(ds), _quads_as_graph(expected_ds)), ds.serialize(
         format="nquads"
     )
+
+
+def test_ignored_key_does_not_fetch_remote_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import rdflib.plugins.shared.jsonld.context as jsonld_context
+
+    def fail_fetch(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("remote context should not be fetched")
+
+    monkeypatch.setattr(jsonld_context, "source_to_json", fail_fetch)
+    data = {
+        "ignored": {"@context": "https://example.invalid/context.jsonld"},
+        "http://example.org/p": "v",
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    expected_ds = Dataset().parse(
+        data='_:s <http://example.org/p> "v" .', format="nquads"
+    )
+    assert isomorphic(_quads_as_graph(ds), _quads_as_graph(expected_ds))
 
 
 @pytest.mark.parametrize(

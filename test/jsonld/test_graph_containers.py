@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from rdflib import BNode, Dataset, Literal, Namespace
+from rdflib import RDF, BNode, Dataset, Literal, Namespace
 from rdflib.graph import DATASET_DEFAULT_GRAPH_ID as DEFAULT
 
 EX = Namespace("http://example.org/")
@@ -167,3 +167,135 @@ def test_language_with_index_or_direction_is_a_graph(entry: dict[str, str]) -> N
     }
     ds = Dataset().parse(data=json.dumps(data), format="json-ld")
     assert _graph_contents(ds) == [[]]
+
+
+def test_local_set_alias_splits_graph_container_values() -> None:
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "graphs": {"@id": "http://example.org/graphs", "@container": "@graph"},
+        },
+        "@id": "http://example.org/team",
+        "graphs": {
+            "@context": {"items": "@set", "n": "http://example.org/name"},
+            "items": [
+                {"@id": "http://example.org/alice", "n": "Alice"},
+                {"@id": "http://example.org/bob", "n": "Bob"},
+            ],
+        },
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert _graph_contents(ds) == [[ALICE_TRIPLE], [BOB_TRIPLE]]
+
+
+def test_local_context_redefining_outer_set_alias_keeps_node() -> None:
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "items": "@set",
+            "graphs": {"@id": "http://example.org/graphs", "@container": "@graph"},
+        },
+        "@id": "http://example.org/team",
+        "graphs": {
+            "@context": {"items": "http://example.org/items"},
+            "@id": "http://example.org/alice",
+            "items": [
+                {"@id": "http://example.org/bob", "http://example.org/name": "Bob"}
+            ],
+        },
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert _graph_contents(ds) == [sorted([(EX.alice, EX.items, EX.bob), BOB_TRIPLE])]
+
+
+def test_local_null_set_alias_drops_graph_container_value() -> None:
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "graphs": {"@id": "http://example.org/graphs", "@container": "@graph"},
+        },
+        "@id": "http://example.org/team",
+        "graphs": {"@context": {"items": "@set"}, "items": None},
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert _graph_contents(ds) == []
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_type_scoped_context_comes_before_value_alias(value: int) -> None:
+    data = {
+        "@context": {
+            "v": "@value",
+            "T": {
+                "@id": "http://example.org/T",
+                "@context": {"v": "http://example.org/v"},
+            },
+        },
+        "@id": "http://example.org/s",
+        "@type": "T",
+        "v": value,
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert set(ds.quads()) == {
+        (EX.s, RDF.type, EX.T, DEFAULT),
+        (EX.s, EX.v, Literal(value), DEFAULT),
+    }
+
+
+def test_type_scoped_context_redefining_value_alias_as_property_object() -> None:
+    data = {
+        "@context": {
+            "v": "@value",
+            "T": {
+                "@id": "http://example.org/T",
+                "@context": {"v": "http://example.org/v"},
+            },
+        },
+        "@id": "http://example.org/outer",
+        "http://example.org/rel": {
+            "@id": "http://example.org/s",
+            "@type": "T",
+            "v": 0,
+        },
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert set(ds.quads()) == {
+        (EX.outer, EX.rel, EX.s, DEFAULT),
+        (EX.s, RDF.type, EX.T, DEFAULT),
+        (EX.s, EX.v, Literal(0), DEFAULT),
+    }
+
+
+def test_type_scoped_context_redefining_value_alias_with_null_in_graph_container() -> (
+    None
+):
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "v": "@value",
+            "T": {
+                "@id": "http://example.org/T",
+                "@context": {"v": "http://example.org/v"},
+            },
+            "graphs": {"@id": "http://example.org/graphs", "@container": "@graph"},
+        },
+        "@id": "http://example.org/team",
+        "graphs": {"@id": "http://example.org/s", "@type": "T", "v": None},
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert _graph_contents(ds) == [[(EX.s, RDF.type, EX.T)]]
+
+
+def test_non_propagated_type_context_still_drops_value_object_in_graph() -> None:
+    data = {
+        "@context": {
+            "@version": 1.1,
+            "@vocab": "http://example.org/",
+            "Outer": {"@context": {"val": "@value"}},
+        },
+        "@id": "http://example.org/g",
+        "@type": "Outer",
+        "@graph": {"val": 0},
+    }
+    ds = Dataset().parse(data=json.dumps(data), format="json-ld")
+    assert set(ds.quads()) == {(EX.g, RDF.type, EX.Outer, DEFAULT)}
