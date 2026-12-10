@@ -933,11 +933,12 @@ class Parser:
         # node gives no triple.
         if self._is_keyword(context, id_val):
             return None
-        bid = self._get_bnodeid(id_val)
+        # A compact IRI whose prefix is a blank node identifier expands to one.
+        uri = context.resolve(id_val)
+        bid = self._get_bnodeid(uri)
         if bid:
             return self._to_bnode(bid)
         else:
-            uri = context.resolve(id_val)
             if self._is_keyword(context, uri):
                 return None
             if not self.generalized_rdf and ":" not in uri:
