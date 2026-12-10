@@ -92,6 +92,15 @@ NESTED = {"@id": str(EX.o), "p": "v"}
     [
         pytest.param({"p": NESTED}, id="value"),
         pytest.param({"p": {"@list": [NESTED, "w"]}}, id="list"),
+        pytest.param({"p": {"@list": [{"@set": [NESTED]}]}}, id="list-set-node"),
+        pytest.param(
+            {"p": {"@list": [{"@set": {"@list": [NESTED]}}]}},
+            id="list-set-list-node",
+        ),
+        pytest.param(
+            {"p": {"@list": [{"@set": [[NESTED]]}]}},
+            id="list-set-array-node",
+        ),
         pytest.param({"@reverse": {"p": NESTED}}, id="reverse"),
     ],
 )
@@ -102,6 +111,41 @@ def test_dropped_subject_keeps_its_nested_nodes(
     # with the dropped subject, and its list, go.
     doc = {"@context": CONTEXT, "@graph": [{**dropped, **values}]}
     assert _parse(doc) == {(EX.o, EX.p, Literal("v"))}
+
+
+@pytest.mark.parametrize(
+    ("context", "value"),
+    [
+        pytest.param(
+            {"@base": None, "@vocab": str(EX)},
+            {"@list": [{"@set": [{"@list": [1]}]}]},
+            id="plain-property-list-set-list",
+        ),
+        pytest.param(
+            {
+                "@base": None,
+                "@vocab": str(EX),
+                "p": {"@id": str(EX.p), "@container": "@list"},
+            },
+            [{"@set": [{"@list": [1]}]}],
+            id="list-term-set-list",
+        ),
+    ],
+)
+def test_dropped_subject_list_with_set_of_list_leaves_no_triples(
+    context: dict[str, Any], value: Any
+) -> None:
+    doc = {"@context": context, "@id": "rel", "p": value}
+    assert _parse(doc) == set()
+
+
+def test_dropped_subject_respects_local_context_overriding_list_alias() -> None:
+    doc = {
+        "@context": {"@base": None, "@vocab": str(EX), "lst": "@list"},
+        "@id": "rel",
+        "p": {"@context": {"lst": str(EX.q)}, "@id": str(EX.o), "lst": "v"},
+    }
+    assert _parse(doc) == {(EX.o, EX.q, Literal("v"))}
 
 
 def test_named_graph_of_a_dropped_node_is_dropped() -> None:

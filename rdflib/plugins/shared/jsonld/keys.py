@@ -29,7 +29,7 @@ KEYWORDS = frozenset(
         BASE,
         CONTAINER,
         CONTEXT,
-        "@direction",
+        DIRECTION,
         GRAPH,
         ID,
         IMPORT,

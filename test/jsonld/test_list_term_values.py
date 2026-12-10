@@ -131,3 +131,29 @@ def test_a_value_that_expands_to_null_gives_no_triple(key: str, value: Any) -> N
 def test_a_json_value_is_the_one_member_of_the_list(value: Any, lexical: str) -> None:
     expected = _expected(Literal(lexical, datatype=RDF.JSON))
     assert isomorphic(_parse("jsonList", value), expected)
+
+
+@pytest.mark.parametrize(
+    ("alias", "keyword"),
+    [("set", "@set"), ("lst", "@list")],
+    ids=["set-alias", "list-alias"],
+)
+def test_local_context_overrides_outer_alias_under_list_term(
+    alias: str, keyword: str
+) -> None:
+    doc = {
+        "@context": {
+            alias: keyword,
+            "list": {"@id": str(NS.p), "@container": "@list"},
+        },
+        "@id": str(NS.s),
+        "list": {
+            "@context": {alias: str(NS.q)},
+            "@id": str(NS.o),
+            alias: "v",
+        },
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    expected = _expected(NS.o)
+    expected.add((NS.o, NS.q, Literal("v")))
+    assert isomorphic(g, expected)

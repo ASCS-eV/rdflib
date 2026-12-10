@@ -56,13 +56,34 @@ def test_string_with_a_space_under_id_term_adds_no_triple() -> None:
     assert _parse(doc) == {(BASE.s, EX.p, BASE.o)}
 
 
-ALIASES = {"id": "@id", "type": "@type"}
+ALIASES: dict[str, Any] = {
+    "id": "@id",
+    "type": "@type",
+    "idx": "@index",
+    "idx_exp": {"@id": "@index"},
+    "dir": "@direction",
+    "dir_exp": {"@id": "@direction"},
+    "base_kw": "@base",
+    "base_exp": {"@id": "@base"},
+    "vocab_kw": "@vocab",
+    "vocab_exp": {"@id": "@vocab"},
+}
 
 
 @pytest.mark.parametrize("alias", ALIASES)
 def test_keyword_alias_object_id_adds_no_triple(alias: str) -> None:
     doc = {
         "@context": {**CONTEXT, **ALIASES},
+        "@id": "s",
+        "p": [{"@id": alias}, {"@id": "o"}],
+    }
+    assert _parse(doc) == {(BASE.s, EX.p, BASE.o)}
+
+
+@pytest.mark.parametrize("alias", ALIASES)
+def test_keyword_alias_with_vocab_object_id_adds_no_triple(alias: str) -> None:
+    doc = {
+        "@context": {**CONTEXT, "@vocab": str(EX), **ALIASES},
         "@id": "s",
         "p": [{"@id": alias}, {"@id": "o"}],
     }
@@ -84,11 +105,36 @@ def test_keyword_alias_under_id_term_adds_no_triple(alias: str) -> None:
     assert _parse(doc) == {(BASE.s, EX.p, BASE.o)}
 
 
+@pytest.mark.parametrize("alias", ["idx", "idx_exp", "dir", "dir_exp"])
+def test_non_node_keyword_alias_as_key_adds_no_predicate_triple(alias: str) -> None:
+    doc = {
+        "@context": {**CONTEXT, **ALIASES},
+        "@id": "s",
+        alias: "ignored",
+        "p": "v",
+    }
+    assert _parse(doc) == {(BASE.s, EX.p, Literal("v"))}
+
+
 def test_keyword_alias_still_works_as_a_key() -> None:
     doc = {"@context": {**CONTEXT, "id": "@id"}, "id": "s", "p": {"id": "o"}}
     assert _parse(doc) == {(BASE.s, EX.p, BASE.o)}
 
 
-def test_context_resolve_gives_the_keyword_of_an_alias() -> None:
-    context = Context({"@base": str(BASE), "id": "@id"})
-    assert context.resolve("id") == "@id"
+@pytest.mark.parametrize(
+    ("alias_def", "expected"),
+    [
+        ({"id": "@id"}, "@id"),
+        ({"idx": "@index"}, "@index"),
+        ({"idx": {"@id": "@index"}}, "@index"),
+        ({"dir": "@direction"}, "@direction"),
+        ({"dir": {"@id": "@direction"}}, "@direction"),
+        ({"base_kw": {"@id": "@base"}}, "@base"),
+    ],
+)
+def test_context_resolve_gives_the_keyword_of_an_alias(
+    alias_def: dict[str, Any], expected: str
+) -> None:
+    name = next(iter(alias_def))
+    context = Context({"@base": str(BASE), **alias_def})
+    assert context.resolve(name) == expected

@@ -113,3 +113,102 @@ def test_set_of_null_as_property_value(value: Any, expected: list[Any]) -> None:
     doc = {"@id": str(NS.s), str(NS.p): value}
     g = Graph().parse(data=json.dumps(doc), format="json-ld")
     assert set(g) == {(NS.s, NS.p, Literal(v)) for v in expected}
+
+
+@pytest.mark.parametrize(
+    "member_context",
+    [
+        pytest.param({"set": str(NS.q)}, id="redefined-iri"),
+        pytest.param({"set": None}, id="decoupled-null"),
+        pytest.param(None, id="cleared-context"),
+    ],
+)
+@pytest.mark.parametrize("in_list", [True, False], ids=["in-list", "property-value"])
+def test_local_context_overrides_outer_set_alias(
+    member_context: Any, in_list: bool
+) -> None:
+    member: dict[str, Any] = {
+        "@context": member_context,
+        "@id": str(NS.o),
+        "set": "v",
+    }
+    if member_context != {"set": str(NS.q)}:
+        member[str(NS.r)] = "w"
+    doc = {
+        "@context": {"set": "@set", "p": str(NS.p)},
+        "@id": str(NS.s),
+        "p": {"@list": [member]} if in_list else member,
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+
+    expected = Graph()
+    if in_list:
+        head = BNode()
+        Collection(expected, head, [NS.o])
+        expected.add((NS.s, NS.p, head))
+    else:
+        expected.add((NS.s, NS.p, NS.o))
+    if member_context == {"set": str(NS.q)}:
+        expected.add((NS.o, NS.q, Literal("v")))
+    else:
+        expected.add((NS.o, NS.r, Literal("w")))
+    assert isomorphic(g, expected)
+
+
+def test_type_scoped_context_overrides_outer_set_alias_in_list() -> None:
+    doc = {
+        "@context": {
+            "@version": 1.1,
+            "set": "@set",
+            "p": str(NS.p),
+            "T": {"@id": str(NS.T), "@context": {"set": str(NS.q)}},
+        },
+        "@id": str(NS.s),
+        "p": {"@list": [{"@type": "T", "@id": str(NS.o), "set": "v"}]},
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    expected = Graph()
+    head = BNode()
+    Collection(expected, head, [NS.o])
+    expected.add((NS.s, NS.p, head))
+    expected.add((NS.o, RDF.type, NS.T))
+    expected.add((NS.o, NS.q, Literal("v")))
+    assert isomorphic(g, expected)
+
+
+def test_local_context_on_set_object_applies_to_members() -> None:
+    doc = {
+        "@id": str(NS.s),
+        str(NS.p): {
+            "@list": [
+                {
+                    "@context": {"my_set": "@set", "q": str(NS.q)},
+                    "my_set": [{"@id": str(NS.o), "q": "v"}, 2],
+                }
+            ]
+        },
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    expected = Graph()
+    head = BNode()
+    Collection(expected, head, [NS.o, Literal(2)])
+    expected.add((NS.s, NS.p, head))
+    expected.add((NS.o, NS.q, Literal("v")))
+    assert isomorphic(g, expected)
+
+
+@pytest.mark.parametrize(
+    ("alias", "keyword"),
+    [("lst", "@list"), ("val", "@value")],
+    ids=["list-alias", "value-alias"],
+)
+def test_local_context_overrides_outer_list_or_value_alias(
+    alias: str, keyword: str
+) -> None:
+    doc = {
+        "@context": {alias: keyword, "p": str(NS.p)},
+        "@id": str(NS.s),
+        "p": {"@context": {alias: str(NS.q)}, "@id": str(NS.o), alias: "v"},
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    assert set(g) == {(NS.s, NS.p, NS.o), (NS.o, NS.q, Literal("v"))}

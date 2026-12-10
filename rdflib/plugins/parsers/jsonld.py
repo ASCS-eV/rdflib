@@ -485,8 +485,7 @@ class Parser:
 
         # A value object, even with a falsy @value such as 0, is not a node.
         if any(k in node for k in context.get_keys(VALUE)):
-            # type error: Return value expected
-            return  # type: ignore[return-value]
+            return None
 
         # The values of @type are read in the context before the contexts
         # they select (steps 10 and 13.4.4.4).
@@ -590,8 +589,9 @@ class Parser:
         if term:
             term_id = term.id
             if LIST in term.container:
-                term_context = context.get_context_for_term(term)
-                obj_nodes = self._to_list_nodes(term_context, term, obj)
+                term_context, obj_nodes = self._to_list_nodes(
+                    context.get_context_for_term(term), term, obj
+                )
                 # A map reverts (step 7), but a list made of an array or other
                 # value does not.
                 if not isinstance(obj, dict):
@@ -658,8 +658,10 @@ class Parser:
 
         pred_uri = term.id if term else context.expand(key)
 
+        if not pred_uri or pred_uri in KEYWORDS:
+            return
+
         node_context = context
-        # An @list term's scoped context is already built above.
         if term_context is not None:
             context = term_context
         else:
@@ -671,18 +673,18 @@ class Parser:
         for obj_node in obj_nodes:
             if isinstance(obj_node, dict):
                 map_ctx = self._map_context(context, node_context, term, obj_node)
-                unwrapped = self._set_value(map_ctx, obj_node)
+                set_ctx, unwrapped = self._set_value(map_ctx, obj_node)
                 if unwrapped is not obj_node:
                     obj_values += [
-                        (o, map_ctx, map_ctx)
-                        for o in self._expand_array_items(map_ctx, term, [unwrapped])
+                        (o, c, c)
+                        for c, o in self._expand_array_items(set_ctx, term, [unwrapped])
                     ]
                 else:
                     obj_values.append((obj_node, context, node_context))
             else:
                 obj_values += [
-                    (o, context, node_context)
-                    for o in self._expand_array_items(context, term, [obj_node])
+                    (o, c, node_context if c is context else c)
+                    for c, o in self._expand_array_items(context, term, [obj_node])
                 ]
 
         if (
@@ -699,9 +701,6 @@ class Parser:
                 for o, c, nc in obj_values
                 if not self._expands_to_null(c, o)
             ]
-
-        if not pred_uri:
-            return
 
         if term and term.reverse:
             reverse = not reverse
@@ -749,14 +748,16 @@ class Parser:
         are dropped (JSON-LD 1.1 API, sections 7.2 and 8.1).
         """
         if isinstance(node, dict):
-            members = context.get_list(node)
-            if members is None:
+            list_value = self._list_value(context, node)
+            if list_value is None:
                 self._to_object(dataset, graph, context, term, node)
                 return
-            node = members if isinstance(members, list) else [members]
-        if isinstance(node, list):
-            for member in node:
-                self._add_nested_nodes(dataset, graph, context, term, member)
+            list_context, members = list_value
+            member_list = members if isinstance(members, list) else [members]
+            for item_context, member in self._expand_array_items(
+                list_context, term, member_list
+            ):
+                self._add_nested_nodes(dataset, graph, item_context, term, member)
 
     def _parse_container(
         self, context: Context, term: Term, obj: dict[str, Any]
@@ -868,6 +869,12 @@ class Parser:
         return Context(base=context.doc_base)
 
     @classmethod
+    def _object_context(cls, context: Context, obj: dict[str, Any]) -> Context:
+        if CONTEXT in obj:
+            context = cls._local_context(context, obj)
+        return context.get_context_for_type(obj)
+
+    @classmethod
     def _expands_to_null(cls, context: Context, obj: Any) -> bool:
         """Whether expansion turns ``obj`` into null (Expansion steps 15.3, 18)."""
         if not isinstance(obj, dict):
@@ -974,11 +981,11 @@ class Parser:
         coerced = False  # a value of a term with a type mapping
         if isinstance(node, dict):
             list_context = self._map_context(context, node_context, term, node)
-            node_list = list_context.get_list(node)
-            if node_list is not None:
+            list_value = self._list_value(list_context, node)
+            if list_value is not None:
                 if inlist and not self.allow_lists_of_lists:
-                    # type error: Return value expected
-                    return  # type: ignore[return-value]
+                    return None
+                list_context, node_list = list_value
                 listref = self._add_list(dataset, graph, list_context, term, node_list)
                 if listref:
                     return listref
@@ -1012,16 +1019,16 @@ class Parser:
                     lang = context.language
                 return _lang_literal(node, lang)
 
-        lang = context.get_language(node)
-        datatype = None if lang else context.get_type(node)
-        value = context.get_value(node)
-        # type error: Unsupported operand types for in ("Optional[Any]" and "Generator[str, None, None]")
-        if datatype in context.get_keys(JSON):  # type: ignore[operator]
+        local_context = self._local_context(context, node)
+        lang = local_context.get_language(node)
+        datatype = None if lang else local_context.get_type(node)
+        value = local_context.get_value(node)
+        if isinstance(datatype, str) and datatype in local_context.get_keys(JSON):
             node = self._to_typed_json_value(value)
-            datatype = context.get_type(node)
-            value = context.get_value(node)
+            datatype = node[TYPE]
+            value = node[VALUE]
 
-        if lang or context.get_key(VALUE) in node or VALUE in node:
+        if lang or any(k in node for k in local_context.get_keys(VALUE)):
             if value is None:
                 return None
             # pyld reads an empty array of types as no @type.
@@ -1047,9 +1054,9 @@ class Parser:
                 if _KEYWORD_FORM.fullmatch(datatype):
                     datatype = None
                 else:
-                    iri = context.expand(datatype)
-                    if not (iri or coerced or datatype in context.terms):
-                        iri = context.resolve_iri(datatype)
+                    iri = local_context.expand(datatype)
+                    if not (iri or coerced or datatype in local_context.terms):
+                        iri = local_context.resolve_iri(datatype)
                     datatype = iri
                 if datatype is not None and not _SCHEME.match(datatype):
                     raise INVALID_TYPED_VALUE
@@ -1145,18 +1152,24 @@ class Parser:
         rest: Union[URIRef, BNode, None]
         subj, rest = first_subj, None
 
-        for node in self._expand_array_items(context, term, node_list):
+        for item_context, node in self._expand_array_items(context, term, node_list):
             # A member that expansion drops (5.1.2, step 5.2.3) gets no list
             # cell; nor does a list in a list when lists of lists are not allowed.
-            if self._expands_to_null(context, node) or (
+            if self._expands_to_null(item_context, node) or (
                 not self.allow_lists_of_lists
                 and isinstance(node, dict)
-                and context.get_list(node) is not None
+                and self._list_value(item_context, node) is not None
             ):
                 continue
 
             obj = self._to_object(
-                dataset, graph, context, term, node, inlist=True, node_context=context
+                dataset,
+                graph,
+                item_context,
+                term,
+                node,
+                inlist=True,
+                node_context=item_context,
             )
 
             if rest:
@@ -1180,19 +1193,19 @@ class Parser:
     @classmethod
     def _expand_array_items(
         cls, context: Context, term: Term | None, items: Iterable[Any]
-    ) -> list[Any]:
+    ) -> list[tuple[Context, Any]]:
         # Expansion (5.1.2) turns a set object into its value, even null (step
         # 17.2). An array item is a list under an @list term (step 5.2.2);
         # otherwise its items join the array (step 5.2.3).
-        expanded: list[Any] = []
+        expanded: list[tuple[Context, Any]] = []
         for item in items:
-            item = cls._set_value(context, item)
+            item_context, item = cls._set_value(context, item)
             if not isinstance(item, list):
-                expanded.append(item)
+                expanded.append((item_context, item))
             elif term and LIST in term.container:
-                expanded.append({LIST: item})
+                expanded.append((item_context, {LIST: item}))
             else:
-                expanded += cls._expand_array_items(context, term, item)
+                expanded += cls._expand_array_items(item_context, term, item)
         return expanded
 
     @staticmethod
@@ -1202,25 +1215,43 @@ class Parser:
             VALUE: _json_lexical(value),
         }
 
-    def _to_list_nodes(self, context: Context, term: Term, obj: Any) -> list[Any]:
+    def _to_list_nodes(
+        self, context: Context, term: Term, obj: Any
+    ) -> tuple[Context, list[Any]]:
         # Expansion (5.1.2) expands the value first, ignores it if that gives
         # null (step 13.10), and makes a list of it unless it is one (13.11).
         if term.type == JSON:
             obj = self._to_typed_json_value(obj)
         else:
-            obj = self._set_value(context, obj)
+            context, obj = self._set_value(context, obj)
             if self._expands_to_null(context, obj):
-                return []
-            if isinstance(obj, dict) and any(k in obj for k in context.get_keys(LIST)):
-                obj = self._set_value(context, context.get_list(obj))
-        return [self._expand_nested_list(obj if isinstance(obj, list) else [obj])]
+                return context, []
+            if isinstance(obj, dict):
+                list_value = self._list_value(context, obj)
+                if list_value is not None:
+                    context, obj = self._set_value(*list_value)
+        return context, [
+            self._expand_nested_list(obj if isinstance(obj, list) else [obj])
+        ]
 
-    @staticmethod
-    def _set_value(context: Context, obj: Any) -> Any:
-        """Return the value of a set object, which expansion gives (step 17.2)."""
-        while isinstance(obj, dict) and any(k in obj for k in context.get_keys(SET)):
-            obj = context.get_set(obj)
-        return obj
+    @classmethod
+    def _list_value(
+        cls, context: Context, obj: dict[str, Any]
+    ) -> tuple[Context, Any] | None:
+        local_context = cls._object_context(context, obj)
+        if any(k in obj for k in local_context.get_keys(LIST)):
+            return local_context, local_context.get_list(obj)
+        return None
+
+    @classmethod
+    def _set_value(cls, context: Context, obj: Any) -> tuple[Context, Any]:
+        while isinstance(obj, dict):
+            local_context = cls._object_context(context, obj)
+            if not any(k in obj for k in local_context.get_keys(SET)):
+                break
+            context = local_context
+            obj = local_context.get_set(obj)
+        return context, obj
 
     @classmethod
     def _expand_nested_list(cls, obj_nodes: list[Any]) -> dict[str, list[Any]]:
