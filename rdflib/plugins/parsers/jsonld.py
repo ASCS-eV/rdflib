@@ -174,6 +174,14 @@ def _ecmascript_number(value: int | float) -> str:
     return format(digits, "f" if 1e-6 <= abs(number) < 1e21 else "e")
 
 
+class _JsonClose:
+    __slots__ = ("bracket", "container")
+
+    def __init__(self, bracket: str, container: Any) -> None:
+        self.bracket = bracket
+        self.container = container
+
+
 def _json_lexical(value: Any) -> str:
     """Write a JSON value in the value space of rdf:JSON (JSON-LD 1.1, 10.2).
 
@@ -183,13 +191,9 @@ def _json_lexical(value: Any) -> str:
     """
 
     def pending(item: Any) -> Any:
-        # On the stack, a str is JSON text, a tuple closes a container and
-        # anything else is a value to write. A tuple value is a JSON array.
-        if isinstance(item, str):
-            return json.dumps(item, ensure_ascii=False)
-        if isinstance(item, tuple):
-            return list(item)
-        return item
+        # On the stack, a str is JSON text, a _JsonClose closes a container
+        # and anything else is a value to write.
+        return json.dumps(item, ensure_ascii=False) if isinstance(item, str) else item
 
     # A stack, not recursion, so any depth that json.loads reads can be written.
     stack: list[Any] = [pending(value)]
@@ -199,11 +203,10 @@ def _json_lexical(value: Any) -> str:
         item = stack.pop()
         if isinstance(item, str):
             parts.append(item)
-        elif isinstance(item, tuple):
-            bracket, container = item
-            parts.append(bracket)
-            open_containers.discard(container)
-        elif isinstance(item, (dict, list)) and id(item) in open_containers:
+        elif isinstance(item, _JsonClose):
+            parts.append(item.bracket)
+            open_containers.discard(id(item.container))
+        elif isinstance(item, (dict, list, tuple)) and id(item) in open_containers:
             # Only a Python object passed to the parser can contain itself.
             raise ValueError("Circular reference detected")
         elif isinstance(item, (int, float)) and not isinstance(item, bool):
@@ -214,14 +217,14 @@ def _json_lexical(value: Any) -> str:
                 key=lambda kv: str(kv[0]).encode("utf-16-be", "surrogatepass"),
             )
             open_containers.add(id(item))
-            stack.append(("}", id(item)))
+            stack.append(_JsonClose("}", item))
             for i, (k, v) in reversed(list(enumerate(members))):
                 key = json.dumps(str(k), ensure_ascii=False)
                 stack += [pending(v), ("," if i else "") + key + ":"]
             stack.append("{")
-        elif isinstance(item, list):
+        elif isinstance(item, (list, tuple)):
             open_containers.add(id(item))
-            stack.append(("]", id(item)))
+            stack.append(_JsonClose("]", item))
             for i, v in reversed(list(enumerate(item))):
                 stack += [pending(v), "," if i else ""]
             stack.append("[")

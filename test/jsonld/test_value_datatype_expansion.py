@@ -65,6 +65,46 @@ def test_a_relative_datatype_expands_against_vocab_before_the_base() -> None:
     }
 
 
+@pytest.mark.parametrize("datatype", ["@foo.bar", "@1", "@a-b", "@é"])
+@pytest.mark.parametrize(
+    "context",
+    [VOCAB, {**VOCAB, "@base": None}],
+    ids=["vocab", "vocab-without-base"],
+)
+def test_a_non_keyword_at_datatype_expands_against_vocab_before_the_base(
+    datatype: str, context: dict[str, Any]
+) -> None:
+    assert _objects({"@value": "1", "@type": datatype}, context) == {
+        Literal("1", datatype=f"http://example.org/vocab#{datatype}")
+    }
+
+
+@pytest.mark.parametrize("datatype", ["@foo.bar", "@1", "@a-b"])
+def test_a_non_keyword_at_datatype_resolves_against_the_base_without_vocab(
+    datatype: str,
+) -> None:
+    assert _objects({"@value": "1", "@type": datatype}) == {
+        Literal("1", datatype=f"http://example.org/base/{datatype}")
+    }
+    with pytest.raises(JSONLDException, match="invalid typed value"):
+        _objects({"@value": "1", "@type": datatype}, {"@base": None})
+
+
+def test_a_non_keyword_at_term_as_datatype_uses_its_definition() -> None:
+    assert _objects(
+        {"@value": "1", "@type": "@foo.bar"},
+        {"@foo.bar": "http://example.org/dt"},
+    ) == {Literal("1", datatype="http://example.org/dt")}
+    assert _objects(
+        {"@value": "1", "@type": "@foo.bar"},
+        {**VOCAB, "@foo.bar": None},
+    ) == {Literal("1", datatype=XSD.string)}
+    assert _objects(
+        {"@value": "1", "@type": "@foo.bar:dt"},
+        {"@foo.bar": "http://example.org/ns/"},
+    ) == {Literal("1", datatype="http://example.org/ns/dt")}
+
+
 @pytest.mark.parametrize(
     ("value", "datatype"),
     [("a", "nodt"), (1.0, "nodt"), ("a", ""), ("a", "#f:g")],

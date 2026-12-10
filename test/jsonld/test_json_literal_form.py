@@ -99,11 +99,26 @@ def _cyclic_dict() -> dict[str, Any]:
     return value
 
 
+def _cyclic_tuple() -> tuple[Any, ...]:
+    items: list[Any] = []
+    outer = (items,)
+    items.append(outer)
+    return outer
+
+
+def _cyclic_list_through_tuple() -> list[Any]:
+    items: list[Any] = []
+    items.append((items,))
+    return items
+
+
 @pytest.mark.parametrize(
     "value",
     [
         pytest.param(_cyclic_list(), id="list"),
         pytest.param(_cyclic_dict(), id="dict"),
+        pytest.param(_cyclic_tuple(), id="tuple-via-list"),
+        pytest.param(_cyclic_list_through_tuple(), id="list-via-tuple"),
     ],
 )
 def test_a_value_that_contains_itself_is_rejected(value: Any) -> None:
@@ -113,9 +128,14 @@ def test_a_value_that_contains_itself_is_rejected(value: Any) -> None:
         to_rdf(doc, Graph())
 
 
-def test_a_value_used_twice_is_written_twice() -> None:
-    shared = [1]
-    doc = {"@context": CONTEXT, "@id": "http://example.org/s", "e": [shared, shared]}
+@pytest.mark.parametrize("container", [list, tuple])
+def test_a_value_used_twice_is_written_twice(container: type[Any]) -> None:
+    shared = container([1])
+    doc = {
+        "@context": CONTEXT,
+        "@id": "http://example.org/s",
+        "e": container([shared, shared]),
+    }
     (parsed,) = to_rdf(doc, Graph()).objects()
 
     assert parsed == Literal("[[1],[1]]", datatype=RDF.JSON)
@@ -142,3 +162,22 @@ def test_a_tuple_is_written_as_an_array(value: Any, lexical: str) -> None:
     (parsed,) = to_rdf(doc, Graph()).objects()
 
     assert parsed == Literal(lexical, datatype=RDF.JSON)
+
+
+def test_deeply_nested_tuples_are_written() -> None:
+    depth = 200
+    value: Any = ()
+    for _ in range(depth):
+        value = (value,)
+    expected = Literal("[" * (depth + 1) + "]" * (depth + 1), datatype=RDF.JSON)
+
+    coerced_doc = {"@context": CONTEXT, "@id": "http://example.org/s", "e": value}
+    (coerced,) = to_rdf(coerced_doc, Graph()).objects()
+    assert coerced == expected
+
+    explicit_doc = {
+        "@id": "http://example.org/s",
+        "http://example.org/e": {"@value": value, "@type": "@json"},
+    }
+    (explicit,) = to_rdf(explicit_doc, Graph()).objects()
+    assert explicit == expected
