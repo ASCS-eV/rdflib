@@ -535,13 +535,7 @@ class Context:
 
         return self.resolve_iri(term_curie_or_iri)
 
-    def _compact_iri(self, iri: str, use_vocab: bool) -> str | None:
-        # Any prefix whose IRI starts the IRI and is shorter may be used, not
-        # only one that ends where split_iri cuts; the shortest, then the
-        # lexicographically least, candidate wins (IRI Compaction, JSON-LD 1.1
-        # Processing Algorithms and API, section 6.2, step 7). A candidate is
-        # only right if it expands back to the IRI: the context can define it
-        # as a term, or redefine the prefix (step 7.3).
+    def _compact_iri_candidates(self, iri: str) -> list[str]:
         self._index()
         candidates: list[str] = []
         for size in self._prefix_sizes:
@@ -552,10 +546,34 @@ class Context:
             )
         if len(candidates) > 1:
             candidates.sort(key=lambda candidate: (len(candidate), candidate))
-        for candidate in candidates:
+        return candidates
+
+    def _compact_iri(self, iri: str, use_vocab: bool) -> str | None:
+        # IRI Compaction (JSON-LD 1.1 API, section 6.2.2, step 7): shortest,
+        # then lexicographically least, prefix candidate that expands back to
+        # the IRI without hitting a conflicting term definition (step 7.3).
+        for candidate in self._compact_iri_candidates(iri):
             if self.expand(candidate, use_vocab=use_vocab) == iri:
                 return candidate
         return None
+
+    def _compact_type(self, name: str, iri: str, deps: dict[str, set[str]]) -> str:
+        # Skip candidates whose dependency already reaches `name`, so writing
+        # a compact @type never introduces a cyclic IRI mapping on reload.
+        forbidden = {name}
+        stack = [name]
+        while stack:
+            target = stack.pop()
+            for src, dsts in deps.items():
+                if target in dsts and src not in forbidden:
+                    forbidden.add(src)
+                    stack.append(src)
+        for candidate in self._compact_iri_candidates(iri):
+            dep = candidate if candidate in self.terms else candidate.split(":", 1)[0]
+            if dep not in forbidden and self.expand(candidate, use_vocab=True) == iri:
+                deps.setdefault(name, set()).add(dep)
+                return candidate
+        return iri
 
     def shrink_iri(self, iri: str) -> str:
         compact = self._compact_iri(str(iri), use_vocab=False)
@@ -850,7 +868,6 @@ class Context:
                     raise INVALID_TERM_DEFINITION
                 if not isinstance(dfn[PREFIX], bool):
                     raise INVALID_PREFIX_VALUE
-                # An @id of "@type" is rdf:type by now.
                 if dfn[PREFIX] and (idref in KEYWORDS or dfn.get(ID) in KEYWORDS):
                     raise INVALID_TERM_DEFINITION
 
@@ -1021,7 +1038,12 @@ class Context:
             return self.vocab + key if self.vocab else None
         return None
 
-    def _term_dict(self, term: Term, protected: bool = False) -> _TermSerialization:
+    def _term_dict(
+        self,
+        term: Term,
+        protected: bool = False,
+        deps: dict[str, set[str]] | None = None,
+    ) -> _TermSerialization:
         """
         Converts a Term object into a term definition suitable for JSON-LD
         (§9.15, §9.15.1).
@@ -1034,11 +1056,14 @@ class Context:
         if term.type is None:
             tdict["@type"] = None
         elif term.type != UNDEF:
-            # A type mapping is expanded like a property, never against the
-            # base IRI (Create Term Definition, step 14.2, and IRI Expansion,
-            # step 4: a term of that name is used before a prefix), so it is a
-            # compact IRI that expands back to it, or else the full IRI.
-            tdict["@type"] = self._compact_iri(term.type, use_vocab=True) or term.type
+            # Create Term Definition, step 12.2, and IRI Expansion, step 5:
+            # expand a type mapping via vocabulary/prefix, never against @base.
+            if deps is not None:
+                tdict["@type"] = self._compact_type(term.name, term.type, deps)
+            else:
+                tdict["@type"] = (
+                    self._compact_iri(term.type, use_vocab=True) or term.type
+                )
         if term.container:
             container = list(term.container)
             tdict["@container"] = container[0] if len(container) == 1 else container
@@ -1104,17 +1129,15 @@ class Context:
             r[LANG] = self.language
         if not self.propagate:
             r[PROPAGATE] = False
-        # Protecting the context, not each term, keeps simple term definitions
-        # simple: rdflib reads an expanded "@id": "@type" as rdf:type, not as
-        # an alias.
         protected = bool(self.terms) and all(t.protected for t in self.terms.values())
         if protected:
             r[PROTECTED] = True
         # From terms, not _lookup: that index keeps one term per IRI and
         # container key.
+        deps: dict[str, set[str]] = {}
         r.update(
             {
-                name: self._term_dict(term, protected)
+                name: self._term_dict(term, protected, deps)
                 for name, term in self.terms.items()
             }
         )

@@ -1326,6 +1326,149 @@ def test_to_dict_protected_context() -> None:
     assert Context(source).to_dict() == source
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        {
+            "@protected": True,
+            "type": "@type",
+            "p": {"@id": "urn:p", "@protected": False},
+        },
+        [
+            {"p": "urn:p", "eg": f"{EG}"},
+            {"@protected": True, "type": "@type"},
+        ],
+        {"@protected": True, "type": "@type", "n": {"@id": None, "@protected": False}},
+        [
+            {"@type": {"@container": "@set"}},
+            {
+                "@protected": True,
+                "type": "@type",
+                "p": {"@id": "urn:p", "@protected": False},
+            },
+        ],
+        [{"a": "@type"}, {"@protected": True, "type": "@type"}],
+    ],
+    ids=[
+        "partly-protected-type-alias",
+        "protected-type-alias-with-unprotected-prefix",
+        "protected-type-alias-with-unprotected-null-term",
+        "protected-type-alias-with-unprotected-type-entry",
+        "mixed-protected-and-unprotected-type-aliases",
+    ],
+)
+def test_to_dict_partly_protected_context_preserves_type_alias(
+    source: dict[str, Any] | list[Any],
+) -> None:
+    ctx = Context(source)
+    reloaded = Context(ctx.to_dict())
+
+    assert reloaded.terms == ctx.terms
+    assert reloaded.terms["type"].id == "@type"
+    assert reloaded.terms["type"].protected is True
+
+
+def test_to_dict_mutual_datatype_prefixes_stay_acyclic() -> None:
+    ctx = Context(
+        {
+            "a": {
+                "@id": "http://ex.org/a/",
+                "@prefix": True,
+                "@type": "http://ex.org/b/T",
+            },
+            "b": {
+                "@id": "http://ex.org/b/",
+                "@prefix": True,
+                "@type": "http://ex.org/a/T",
+            },
+        }
+    )
+    saved = ctx.to_dict()
+
+    assert saved["a"]["@type"] == "b:T"
+    assert saved["b"]["@type"] == "http://ex.org/a/T"
+    assert Context(saved).terms == ctx.terms
+
+
+def test_serializer_partly_protected_type_alias_round_trips_datatype() -> None:
+    ctx = Context(
+        {
+            "@protected": True,
+            "type": "@type",
+            "p": {"@id": "urn:p", "@protected": False},
+        }
+    )
+    g = Graph()
+    g.add((URIRef("urn:s"), URIRef("urn:p"), RDFLiteral("v", datatype=URIRef("urn:T"))))
+
+    data = g.serialize(format="json-ld", context=ctx)
+
+    assert isomorphic(Graph().parse(data=data, format="json-ld"), g)
+
+
+@pytest.mark.parametrize(
+    ("source", "term_name", "expected_type"),
+    [
+        (
+            {
+                "t": {
+                    "@id": "http://ex.org/type-",
+                    "@prefix": True,
+                    "@type": "http://ex.org/type-T",
+                }
+            },
+            "t",
+            "http://ex.org/type-T",
+        ),
+        (
+            {
+                "t": {
+                    "@id": "http://ex.org/type/",
+                    "@prefix": True,
+                    "@type": "http://ex.org/type/T",
+                }
+            },
+            "t",
+            "http://ex.org/type/T",
+        ),
+        (
+            {
+                "z": {"@id": "http://ex.org/type-", "@prefix": True},
+                "t": {
+                    "@id": "http://ex.org/type-",
+                    "@prefix": True,
+                    "@type": "http://ex.org/type-T",
+                },
+            },
+            "t",
+            "z:T",
+        ),
+        (
+            {
+                "p": "http://ex.org/",
+                "p:T": {"@id": "http://ex.org/T", "@type": "http://ex.org/T"},
+            },
+            "p:T",
+            "http://ex.org/T",
+        ),
+    ],
+    ids=[
+        "prefix-no-delim-self-reference",
+        "prefix-slash-self-reference",
+        "fallback-to-other-prefix",
+        "colon-term-self-reference",
+    ],
+)
+def test_to_dict_datatype_does_not_self_reference_term(
+    source: dict[str, Any], term_name: str, expected_type: str
+) -> None:
+    ctx = Context(source)
+    saved = ctx.to_dict()
+
+    assert saved[term_name]["@type"] == expected_type
+    assert Context(saved).terms == ctx.terms
+
+
 def test_to_dict_redefined_term() -> None:
     """A term redefined by a later context is written with its new definition."""
     ctx = Context([{"a": f"{EG.p}"}, {"a": f"{EG.q}", "b": f"{EG.q}"}])
