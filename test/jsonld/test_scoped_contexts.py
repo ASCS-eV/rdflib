@@ -637,3 +637,24 @@ def test_scoped_import_resolves_against_document_base_in_live_and_to_dict() -> N
     assert (
         ctx.to_dict()["p"]["@context"]["@import"] == "https://app.example/scope.jsonld"
     )
+
+
+def test_scoped_context_with_vocab_context_object_round_trips() -> None:
+    """Context.to_dict() keeps @vocab so scoped contexts without explicit @id round-trip."""
+    ctx = Context(
+        {
+            "@vocab": "http://example.org/",
+            "name": "http://example.org/name",
+            "T": {
+                "@id": "http://example.org/T",
+                "@context": {"name": {"@language": "de"}},
+            },
+        }
+    )
+    g = Graph()
+    g.add((EX.s, RDF.type, EX.T))
+    g.add((EX.s, EX.name, Literal("x", lang="de")))
+    rt = Graph().parse(
+        data=g.serialize(format="json-ld", context=ctx), format="json-ld"
+    )
+    assert isomorphic(g, rt)

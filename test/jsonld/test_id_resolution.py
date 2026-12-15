@@ -138,3 +138,24 @@ def test_context_resolve_gives_the_keyword_of_an_alias(
     name = next(iter(alias_def))
     context = Context({"@base": str(BASE), **alias_def})
     assert context.resolve(name) == expected
+
+
+def test_rejected_protected_keyword_alias_override_keeps_alias() -> None:
+    doc = {
+        "@context": {"@protected": True, "id": "@id"},
+        "@graph": [
+            {
+                "@context": {"id": "@type"},
+                "id": "http://example.org/s",
+                "http://example.org/p": "v",
+            }
+        ],
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    assert list(g) == [
+        (
+            URIRef("http://example.org/s"),
+            URIRef("http://example.org/p"),
+            Literal("v"),
+        )
+    ]

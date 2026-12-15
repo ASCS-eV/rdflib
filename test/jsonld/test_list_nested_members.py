@@ -212,3 +212,10 @@ def test_local_context_overrides_outer_list_or_value_alias(
     }
     g = Graph().parse(data=json.dumps(doc), format="json-ld")
     assert set(g) == {(NS.s, NS.p, NS.o), (NS.o, NS.q, Literal("v"))}
+
+
+@pytest.mark.parametrize("falsy_value", [0, False, ""])
+def test_top_level_falsy_value_object_is_not_a_node(falsy_value: Any) -> None:
+    doc = {"@value": falsy_value, "http://example.org/p": "x"}
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    assert len(g) == 0
