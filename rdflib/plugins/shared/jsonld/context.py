@@ -360,10 +360,16 @@ class Context:
         if not self._accept_term(name):
             return
 
+        existing = self.terms.get(name)
         if self.version >= 1.1 and not override_protected:
-            existing = self.terms.get(name)
             if existing and existing.protected:
                 return
+
+        if existing is not None:
+            for lu_key, lu_term in list(self._lookup.items()):
+                if lu_term is existing:
+                    del self._lookup[lu_key]
+                    break
 
         container_set: set[_ContainerLiteral]
         if isinstance(container, (list, set, tuple)):
@@ -1219,13 +1225,31 @@ def _term_order(term: Term) -> tuple[int, str]:
 def _lookup_key(term: Term) -> tuple[str, Any, Defined | str, bool]:
     """Return the key of `term` in `Context._lookup`, which `find_term` uses."""
     container_key: Defined | str
-    for container_key in (LIST, LANG, SET):  # , INDEX, ID, GRAPH):
-        if container_key in term.container:
-            break
+    maps = term.container & {INDEX, ID, TYPE}
+    value_key = term.type or term.language
+    if (
+        (GRAPH in term.container and not term.container & {INDEX, ID})
+        or (TYPE in term.container and not term.type)
+        or (maps and SET not in term.container and value_key in (UNDEF, VOCAB))
+    ):
+        # The serializer writes no maps, and expansion (JSON-LD 1.1 API)
+        # reads some values it writes under this term differently: any
+        # value under @graph alone as a graph object (5.1.2 step 13.12);
+        # a string under @type, without a type mapping, as an IRI (4.2.2
+        # step 19.4.1); a single node or value object under @index, @id
+        # or @type as that map (5.1.2 step 13.8; not an array, nor the
+        # string written for an @id, datatype or language). So the term
+        # gets its own key, its inverse context container key, which
+        # find_term never asks for.
+        container_key = "".join(sorted(term.container))
     else:
-        container_key = UNDEF
+        for container_key in (LIST, LANG, SET):
+            if container_key in term.container:
+                break
+        else:
+            container_key = UNDEF
     # type error: Incompatible return value type (got "tuple[str | None, ...]")
-    return (term.id, term.type or term.language, container_key, term.reverse)  # type: ignore[return-value]
+    return (term.id, value_key, container_key, term.reverse)  # type: ignore[return-value]
 
 
 class Term(NamedTuple):
