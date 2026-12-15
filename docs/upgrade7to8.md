@@ -369,3 +369,9 @@ term a container that step 19.1 allows, or on an `@reverse` term `@set`,
 JSON-LD 1.1 too, so that a context RDFLib writes can also be read with
 `version=1.0`, where step 19.2 allows no array. Code that reads the output of
 `to_dict()` should accept both forms, as JSON-LD does.
+
+## JSON-LD language tags
+
+The JSON-LD parser now drops only a value whose language tag is ill-formed,
+such as `en_US`, and warns about it, where RDFLib 7 raised `ValueError` part
+way through the parse, leaving the triples added before it.

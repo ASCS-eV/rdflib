@@ -45,7 +45,15 @@ import rdflib.parser
 from rdflib.graph import Dataset, Graph
 from rdflib.namespace import RDF, XSD
 from rdflib.parser import InputSource, URLInputSource
-from rdflib.term import BNode, IdentifiedNode, Literal, Node, URIRef, _float_lexical
+from rdflib.term import (
+    BNode,
+    IdentifiedNode,
+    Literal,
+    Node,
+    URIRef,
+    _float_lexical,
+    _is_valid_langtag,
+)
 
 from ..shared.jsonld.context import _KEYWORD_FORM, NODE_KEYS, UNDEF, Context, Term
 from ..shared.jsonld.errors import JSONLDException
@@ -290,6 +298,20 @@ def _json_lexical(value: Any) -> str:
     if not text.isascii():
         return text.encode("utf-8", "backslashreplace").decode("utf-8")
     return text
+
+
+def _lang_literal(value: Any, lang: Any) -> Literal | None:
+    """Return the literal for a string and its language, or `None` to drop it.
+
+    A value with a language tag that is not well-formed gives no triple, per
+    https://www.w3.org/TR/json-ld11-api/#object-to-rdf-conversion step 7.
+    """
+    if lang is not None and (not isinstance(lang, str) or not _is_valid_langtag(lang)):
+        warnings.warn(
+            f"Ignoring a JSON-LD value with the ill-formed language tag {lang!r}"
+        )
+        return None
+    return Literal(value, lang=lang)
 
 
 class _ContextAwareGraph(Graph):
@@ -1067,10 +1089,7 @@ class Parser:
         # context of the node that holds term.
         if isinstance(node, tuple):
             value, lang = node
-            if lang and " " in lang:
-                # type error: Return value expected
-                return  # type: ignore[return-value]
-            return Literal(value, lang=lang)
+            return _lang_literal(value, lang)
 
         coerced = False  # a value of a term with a type mapping
         list_value = self._list_value(
@@ -1110,25 +1129,27 @@ class Parser:
                     return  # type: ignore[return-value]
                 if isinstance(node, (int, float)) and not isinstance(node, bool):
                     return _number_literal(node)
+                if isinstance(node, bool):  # Value Expansion step 5: strings only
+                    return Literal(node)
 
                 if term and not term.type and term.language is not UNDEF:
                     lang = term.language
                 else:
                     lang = context.language
-                return Literal(node, lang=lang)
+                return _lang_literal(node, lang)
 
         local_context, value_context = self._node_context(
             context, node, node_context=node_context, term=term
         )
         lang = value_context.get_language(node)
-        datatype = None if lang else local_context.get_type(node)
+        datatype = local_context.get_type(node) if lang is None else None
         value = value_context.get_value(node)
         if isinstance(datatype, str) and datatype in local_context.get_keys(JSON):
             node = self._to_typed_json_value(value)
             datatype = local_context.get_type(node)
             value = local_context.get_value(node)
 
-        if lang or any(k in node for k in value_context.get_keys(VALUE)):
+        if lang is not None or any(k in node for k in value_context.get_keys(VALUE)):
             if value is None:
                 return None
             # pyld reads an empty array of types as no @type.
@@ -1154,11 +1175,8 @@ class Parser:
                     datatype = iri
                 if datatype is not None and not _SCHEME.match(datatype):
                     raise JSONLDException("invalid typed value")
-            if lang:
-                if " " in lang:
-                    # type error: Return value expected
-                    return  # type: ignore[return-value]
-                return Literal(value, lang=lang)
+            if lang is not None:
+                return _lang_literal(value, lang)
             elif datatype:
                 return _typed_literal(value, datatype)
             elif isinstance(value, (int, float)) and not isinstance(value, bool):
