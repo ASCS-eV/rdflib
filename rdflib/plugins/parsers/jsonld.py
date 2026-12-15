@@ -240,13 +240,13 @@ def _json_lexical(value: Any) -> str:
     return "".join(parts)
 
 
-def _lang_literal(value: Any, lang: str | None) -> Literal | None:
+def _lang_literal(value: Any, lang: Any) -> Literal | None:
     """Return the literal for a string and its language, or `None` to drop it.
 
     A value with a language tag that is not well-formed gives no triple, per
     https://www.w3.org/TR/json-ld11-api/#object-to-rdf-conversion step 7.
     """
-    if lang and not _is_valid_langtag(lang):
+    if lang is not None and (not isinstance(lang, str) or not _is_valid_langtag(lang)):
         warnings.warn(
             f"Ignoring a JSON-LD value with the ill-formed language tag {lang!r}"
         )
@@ -922,7 +922,7 @@ class Parser:
             return context
         if obj[CONTEXT]:
             return context.subcontext(obj[CONTEXT])
-        return Context(base=context.doc_base)
+        return Context(base=context.doc_base, version=context.version)
 
     @classmethod
     def _node_context(
@@ -946,18 +946,29 @@ class Parser:
         local_ctx, context = cls._node_context(context, obj)
         # Step 13.3 drops a key that is neither a keyword nor expands to an IRI;
         # steps 13.4.6.1 and 13.4.9.1 drop @included and @direction in JSON-LD 1.0.
-        keys = {
-            k
-            for k in obj
-            if k != CONTEXT
-            and not (
-                context.version < 1.1
-                and (
-                    k in context.get_keys(INCLUDED) or k in context.get_keys(DIRECTION)
-                )
+        keys: set[str] = set()
+        for k, v in obj.items():
+            if k == CONTEXT:
+                continue
+            if context.version < 1.1 and (
+                k in context.get_keys(INCLUDED) or k in context.get_keys(DIRECTION)
+            ):
+                continue
+            expanded = (
+                k if k in NODE_KEYS or k in (INDEX, DIRECTION) else context.expand(k)
             )
-            and (k in NODE_KEYS or k == INDEX or k == DIRECTION or context.expand(k))
-        }
+            if not expanded:
+                continue
+            if context.version < 1.1 and expanded in (INCLUDED, DIRECTION):
+                continue
+            term = context.terms.get(k)
+            if (
+                expanded not in (VALUE, LANG, INDEX, DIRECTION)
+                and v is None
+                and not (term and term.type == JSON)
+            ):
+                continue
+            keys.add(k)
         if keys & set(context.get_keys(VALUE)):
             value = context.get_value(obj)
             return local_ctx.get_type(obj) not in local_ctx.get_keys(JSON) and (
@@ -1175,14 +1186,14 @@ class Parser:
 
         local_ctx, value_ctx = self._node_context(value_context, node)
         lang = value_ctx.get_language(node)
-        datatype = None if lang else local_ctx.get_type(node)
+        datatype = local_ctx.get_type(node) if lang is None else None
         value = value_ctx.get_value(node)
         if isinstance(datatype, str) and datatype in local_ctx.get_keys(JSON):
             node = self._to_typed_json_value(value)
             datatype = node[TYPE]
             value = node[VALUE]
 
-        if lang or any(k in node for k in value_ctx.get_keys(VALUE)):
+        if lang is not None or any(k in node for k in value_ctx.get_keys(VALUE)):
             if value is None:
                 return None
             # pyld reads an empty array of types as no @type.
@@ -1197,15 +1208,9 @@ class Parser:
                 # is an error (step 15.5); @json was handled above. A term's
                 # type mapping expands without the base (Create Term
                 # Definition, step 13.2), so a coerced value is not resolved here.
-                if isinstance(datatype, list) and all(
-                    isinstance(t, str) for t in datatype
-                ):
+                if not isinstance(datatype, str) or datatype in KEYWORDS:
                     raise INVALID_TYPED_VALUE
-                if not isinstance(datatype, str):
-                    return None
-                if datatype in KEYWORDS:
-                    raise INVALID_TYPED_VALUE
-                if _KEYWORD_FORM.fullmatch(datatype):
+                if local_ctx.version >= 1.1 and _KEYWORD_FORM.fullmatch(datatype):
                     datatype = None
                 else:
                     iri = local_ctx.expand(datatype)
@@ -1214,7 +1219,7 @@ class Parser:
                     datatype = iri
                 if datatype is not None and not _SCHEME.match(datatype):
                     raise INVALID_TYPED_VALUE
-            if lang:
+            if lang is not None:
                 return _lang_literal(value, lang)
             elif datatype:
                 return _typed_literal(value, datatype)

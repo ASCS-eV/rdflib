@@ -2484,3 +2484,29 @@ def test_chained_remote_contexts_resolve_against_remote_context_url(
         URIRef("http://other.org/name"),
         RDFLiteral("Alice"),
     ) in graph
+
+
+def test_mutual_type_mapping_cycle_is_a_cyclic_iri_mapping() -> None:
+    """Create Term Definition steps 1, 20, 27: mutual @type references cycle."""
+    source = {
+        "a": {"@id": "http://example.org/a", "@type": "b"},
+        "b": {"@id": "http://example.org/b", "@type": "a"},
+    }
+    with pytest.raises(errors.JSONLDException, match="^cyclic IRI mapping$"):
+        Context(source)
+
+
+def test_a_long_term_alias_chain_does_not_hit_recursion_limit() -> None:
+    """Long acyclic alias and prefix chains expand iteratively without RecursionError."""
+    depth = 400
+    source = {f"t{i}": f"t{i + 1}" for i in range(depth)}
+    source[f"t{depth}"] = "http://example.org/"
+    source["p"] = "t0:x"
+
+    ctx = Context(source)
+    assert ctx.terms["t0"].id == "http://example.org/"
+    assert ctx.terms["p"].id == "http://example.org/x"
+
+    doc = {"@context": source, "@id": "http://example.org/s", "p": "v"}
+    g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    assert len(g) == 1

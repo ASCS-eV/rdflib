@@ -113,3 +113,38 @@ def test_a_boolean_ignores_an_ill_formed_language(
         warnings.simplefilter("error")
         g = Graph().parse(data=json.dumps(doc), format="json-ld")
     assert set(g) == {(NS.s, NS.p, Literal("true", datatype=XSD.boolean))}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        pytest.param(
+            {"@id": str(NS.s), str(NS.p): {"@value": "hi", "@language": ""}},
+            id="empty-value-language",
+        ),
+        pytest.param(
+            {
+                "@context": {"l": {"@id": str(NS.p), "@container": "@language"}},
+                "@id": str(NS.s),
+                "l": {"": "hi"},
+            },
+            id="empty-language-map-key",
+        ),
+        pytest.param(
+            {"@id": str(NS.s), str(NS.p): {"@value": "hi", "@language": 123}},
+            id="non-string-value-language",
+        ),
+        pytest.param(
+            {"@context": {"@language": 123}, "@id": str(NS.s), str(NS.p): "hi"},
+            id="non-string-default-language",
+        ),
+    ],
+)
+def test_empty_or_non_string_language_tag_is_dropped_with_warning(
+    doc: dict[str, Any],
+) -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        g = Graph().parse(data=json.dumps(doc), format="json-ld")
+    assert len(g) == 0
+    assert len(caught) == 1

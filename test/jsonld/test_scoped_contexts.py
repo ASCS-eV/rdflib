@@ -604,3 +604,36 @@ def test_type_key_remains_valid_in_selected_type_scope(
         actual_types.sort()
     assert actual_types == expected_types
     assert isomorphic(Graph().parse(data=serialized, format="json-ld"), graph)
+
+
+def test_scoped_import_resolves_against_document_base_in_live_and_to_dict() -> None:
+    """JSON-LD 1.1 Context Processing 4.1.2 step 5.6.3: @import resolves against
+    the context document base, not inline @base, matching Context.to_dict()."""
+    from unittest.mock import patch
+
+    fetched: list[str] = []
+    ctx = Context(
+        {
+            "@base": "https://cdn.example/contexts/",
+            "p": {
+                "@id": "http://example.org/p",
+                "@context": {"@import": "scope.jsonld"},
+            },
+        },
+        base="https://app.example/doc.jsonld",
+    )
+
+    def fake_fetch(url: str, *args: Any, **kwargs: Any) -> tuple[dict[str, Any], str]:
+        fetched.append(url)
+        return {"@context": {"x": "http://example.org/x"}}, url
+
+    with patch(
+        "rdflib.plugins.shared.jsonld.context.source_to_json",
+        side_effect=fake_fetch,
+    ):
+        ctx.get_context_for_term(ctx.terms["p"])
+
+    assert fetched == ["https://app.example/scope.jsonld"]
+    assert (
+        ctx.to_dict()["p"]["@context"]["@import"] == "https://app.example/scope.jsonld"
+    )

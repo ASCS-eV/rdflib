@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from rdflib import RDF, XSD, Graph, Literal, URIRef
+from rdflib.plugins.shared.jsonld import errors
 from rdflib.plugins.shared.jsonld.errors import JSONLDException
 from rdflib.term import Node
 
@@ -187,19 +188,58 @@ def test_a_term_defined_as_null_as_datatype_is_ignored(
     }
 
 
-@pytest.mark.parametrize(
-    "datatype",
-    [{"@id": "http://example.org/dt"}, 5, True],
-    ids=["map", "number", "boolean"],
-)
-def test_a_value_whose_datatype_is_not_a_string_gives_no_triple(datatype: Any) -> None:
-    # pyld raises "invalid type value" here, as Expansion step 13.4.4.1 says.
-    assert _objects({"@value": "1", "@type": datatype}) == set()
-
-
 def test_a_relative_type_mapping_is_not_resolved_against_the_base() -> None:
     # Create Term Definition expands a type mapping without the base (step
-    # 13.2), so it is not an IRI: an invalid type mapping, as in pyld.
+    # 13.2), so a relative @type mapping is an invalid type mapping error.
     data = {"@context": {"p": {"@id": str(P), "@type": "dt"}}, "@id": str(S), "p": "v"}
-    with pytest.raises(JSONLDException, match="invalid type mapping"):
+    with pytest.raises(errors.JSONLDException, match="^invalid type mapping$"):
         Graph().parse(data=json.dumps(data), format="json-ld", base=BASE)
+
+
+@pytest.mark.parametrize(
+    ("context", "expected_datatype"),
+    [
+        pytest.param({"@vocab": "http://v/"}, "http://v/@foo", id="vocab-v10"),
+        pytest.param({"@foo": "http://ex/T"}, "http://ex/T", id="term-v10"),
+    ],
+)
+def test_v10_keyword_shaped_datatype_keeps_its_iri(
+    context: dict[str, Any], expected_datatype: str
+) -> None:
+    """Keyword-shaped non-keyword strings are only ignored in JSON-LD 1.1."""
+    doc = {
+        "@context": context,
+        "@id": "http://ex/s",
+        "http://ex/p": {"@value": "v", "@type": "@foo"},
+    }
+    g = Graph().parse(
+        data=json.dumps(doc), format="json-ld", base="http://ex/", version=1.0
+    )
+    assert list(g) == [
+        (
+            URIRef("http://ex/s"),
+            URIRef("http://ex/p"),
+            Literal("v", datatype=URIRef(expected_datatype)),
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_type",
+    [
+        pytest.param({"@id": "http://example.org/dt"}, id="map"),
+        pytest.param(123, id="int"),
+        pytest.param(True, id="true"),
+        pytest.param(0, id="zero"),
+        pytest.param(False, id="bool"),
+        pytest.param(["http://ex/A", 123], id="mixed-list"),
+    ],
+)
+def test_non_string_value_type_raises_invalid_typed_value(bad_type: Any) -> None:
+    """JSON-LD 1.1 API 5.1.2 steps 13.4.4.1 & 15.5."""
+    doc = {
+        "@id": "http://ex/s",
+        "http://ex/p": {"@value": "v", "@type": bad_type},
+    }
+    with pytest.raises(errors.JSONLDException, match="^invalid typed value$"):
+        Graph().parse(data=json.dumps(doc), format="json-ld")

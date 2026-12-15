@@ -142,12 +142,13 @@ def test_a_value_used_twice_is_written_twice(container: type[Any]) -> None:
 
 
 def test_a_lone_surrogate_key_is_sorted_by_its_code_unit() -> None:
-    # Only a Python object, or JSON text with an escaped lone surrogate, holds one.
-    value = {"": 1, "\ud800": 2, "a": 3}
+    # Pass as a Python dict so orjson's strict UTF-8 decoder doesn't reject the
+    # lone surrogate before _json_lexical sorts the keys.
+    value = {"\ue000": 1, "\ud800": 2, "a": 3}
+    doc = {"@context": CONTEXT, "@id": "http://example.org/s", "e": value}
+    (parsed,) = to_rdf(doc, Graph()).objects()
 
-    assert _json_literal(value) == Literal(
-        '{"a":3,"\ud800":2,"":1}', datatype=RDF.JSON
-    )
+    assert parsed == Literal('{"a":3,"\ud800":2,"\ue000":1}', datatype=RDF.JSON)
 
 
 @pytest.mark.parametrize(

@@ -172,3 +172,51 @@ def test_direction_is_dropped_in_json_ld_1_0() -> None:
     ]:
         expected.add(triple)
     assert isomorphic(g, expected)
+
+
+@pytest.mark.parametrize(
+    ("doc", "version"),
+    [
+        pytest.param(
+            {
+                "@context": {"ex": "http://example.org/"},
+                "@id": "ex:s",
+                "ex:p": {"@list": [{"@language": "en", "ex:q": None}, "ok"]},
+            },
+            None,
+            id="null-property-beside-language",
+        ),
+        pytest.param(
+            {
+                "@context": {"ex": "http://example.org/", "dir": "@direction"},
+                "@id": "ex:s",
+                "ex:p": {"@list": [{"@language": "en", "dir": "ltr"}, "ok"]},
+            },
+            1.0,
+            id="direction-alias-in-v10",
+        ),
+        pytest.param(
+            {
+                "@context": {"ex": "http://example.org/"},
+                "@id": "ex:s",
+                "ex:p": {
+                    "@list": [
+                        {"@context": None, "@language": "en", "@direction": "ltr"},
+                        "ok",
+                    ]
+                },
+            },
+            1.0,
+            id="null-context-preserves-v10",
+        ),
+    ],
+)
+def test_dropped_list_member_edge_cases_create_no_empty_cell(
+    doc: dict[str, Any], version: float | None
+) -> None:
+    kwargs: dict[str, Any] = {"version": version} if version is not None else {}
+    g = Graph().parse(data=json.dumps(doc), format="json-ld", **kwargs)
+    expected = Graph().parse(
+        data='@prefix ex: <http://example.org/> . ex:s ex:p ("ok") .', format="turtle"
+    )
+    assert isomorphic(g, expected)

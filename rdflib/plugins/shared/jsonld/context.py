@@ -197,8 +197,7 @@ class Context:
         self.parent: Context | None = None
         self.propagate = True
         self._context_cache: dict[str, Any] = {}
-        # The terms whose definitions the current expansion reads.
-        self._defining: set[str] = set()
+        self._resolved_iris: dict[str, str | Defined | None] = {}
         if source:
             self.load(source)
 
@@ -753,7 +752,7 @@ class Context:
                 raise INVALID_CONTEXT_ENTRY
 
             imported = self._fetch_context(
-                imports, source_base or self.base, referenced_contexts or set()
+                imports, source_base or self.doc_base, referenced_contexts or set()
             )
             if not isinstance(imported, dict):
                 raise INVALID_CONTEXT_ENTRY
@@ -773,15 +772,20 @@ class Context:
             self.vocab = None if vocab is None else self._expand_vocab(vocab)
         protected = source.get(PROTECTED, False)
 
-        for key, value in source.items():
-            if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE, PROPAGATE}:
-                continue
-            elif key == LANG:
-                self.language = value
-            else:
-                self._read_term(
-                    source, key, value, protected, override_protected, source_base
-                )
+        prev_resolved = self._resolved_iris
+        self._resolved_iris = {}
+        try:
+            for key, value in source.items():
+                if key in {VOCAB, VERSION, IMPORT, PROTECTED, BASE, PROPAGATE}:
+                    continue
+                elif key == LANG:
+                    self.language = value
+                else:
+                    self._read_term(
+                        source, key, value, protected, override_protected, source_base
+                    )
+        finally:
+            self._resolved_iris = prev_resolved
 
     def _expand_vocab(self, vocab: str) -> str:
         """
@@ -924,68 +928,217 @@ class Context:
         expr: str | None,
         term_name: bool = False,
     ) -> str | None:
-        """Expands expr, a value in the definition of term in source.
+        """Expand ``expr`` in the definition of ``term`` in ``source``.
 
-        Every term whose definition the expansion reads is being defined until
-        it returns, and reading such a term again is a cyclic IRI mapping
-        (Create Term Definition, step 1).
+        Uses an explicit stack and per-source cache so arbitrarily long valid
+        alias or prefix chains resolve in O(N) time and O(1) Python stack
+        depth, while any cycle through ``@id``, ``@reverse``, prefixes, or
+        ``@type`` raises ``CYCLIC_IRI_MAPPING`` (Create Term Definition,
+        step 1).
         """
-        defining = self._defining
-        self._defining = set(defining)
-        try:
-            self._define(term)
-            if term_name:
-                return self._own_name_iri(source, term)
-            return self._expand_iri(source, expr)
-        finally:
-            self._defining = defining
+        resolved = self._resolved_iris
+        in_progress: set[str] = {term}
 
-    def _define(self, term: str) -> None:
-        if term in self._defining:
-            raise CYCLIC_IRI_MAPPING
-        self._defining.add(term)
+        def prefix_allowed(pfx: str, iri: Any) -> bool:
+            if not isinstance(iri, str) or iri in KEYWORDS:
+                return False
+            if self.version < 1.1:
+                return _may_be_prefix(pfx)
+            dfn = source[pfx]
+            if isinstance(dfn, str):
+                return _is_simple_prefix(pfx, iri)
+            if isinstance(dfn, dict) and not dfn.get(REV) and dfn.get(PREFIX) is True:
+                return _may_be_prefix(pfx)
+            return False
 
-    def _own_name_iri(self, source: dict[str, Any], name: str) -> str:
-        _, pfx, local = self._prep_expand(name)
-        if pfx:
+        def plan_expr(
+            val: Any, is_own_name: bool
+        ) -> tuple[bool, str | None, str | None, str | None, bool]:
+            """Return (done, immediate_or_fallback, dep_key, suffix, check_prefix_flag)."""
+            if val is None or val in KEYWORDS:
+                return True, val, None, None, False
+            if not isinstance(val, str) or not self._accept_term(val):
+                return True, None, None, None, False
+
+            if is_own_name:
+                _, pfx, local = self._prep_expand(val)
+                if pfx:
+                    if pfx == "_":
+                        return True, val, None, None, False
+                    if pfx in source and pfx not in KEYWORDS and self._accept_term(pfx):
+                        return False, val, pfx, local, False
+                    if pfx not in source:
+                        t = self.terms.get(pfx)
+                        if t is not None and isinstance(t.id, str):
+                            return True, t.id + local, None, None, False
+                    return True, val, None, None, False
+                if ":" in val and not val.startswith(":"):
+                    return True, val, None, None, False
+                return (
+                    True,
+                    (self.vocab + val if self.vocab else val),
+                    None,
+                    None,
+                    False,
+                )
+
+            # IRI Expansion steps 3-5: resolve terms (including null-mapped ones)
+            # before splitting as a compact IRI or applying @vocab.
+            if val in source and self._accept_term(val):
+                return False, None, val, None, False
+            if val not in source and val in self.terms:
+                return True, self.terms[val].id, None, None, False
+
+            is_term, pfx, local = self._prep_expand(val)
             if pfx == "_":
-                return name
-            iri = self._term_iri(source, pfx)
-            return iri + local if isinstance(iri, str) else name
-        if ":" in name and not name.startswith(":"):
-            return name
-        return self.vocab + name if self.vocab else name
+                return True, val, None, None, False
+            if pfx:
+                fallback = (
+                    val
+                    if (pfx + ":" == self.vocab or not self.vocab or _SCHEME.match(val))
+                    else self.vocab + val
+                )
+                if pfx in source and pfx not in KEYWORDS and self._accept_term(pfx):
+                    return False, fallback, pfx, local, True
+                if pfx not in source:
+                    t = self.terms.get(pfx)
+                    if (
+                        t is not None
+                        and isinstance(t.id, str)
+                        and t.id not in KEYWORDS
+                        and (t.prefix or (self.version < 1.1 and _may_be_prefix(pfx)))
+                    ):
+                        return True, t.id + local, None, None, False
+                return True, fallback, None, None, False
 
-    def _expand_iri(self, source: dict[str, Any], expr: str | None) -> str | None:
-        if expr is None or expr in KEYWORDS:
-            return expr
-        if not self._accept_term(expr):
-            return None
+            if not is_term:
+                if val.startswith(":") and self.vocab:
+                    return True, self.vocab + val, None, None, False
+                return True, val, None, None, False
+            return True, (self.vocab + val if self.vocab else val), None, None, False
 
-        # IRI Expansion, steps 3 to 5: a term resolves to its IRI mapping,
-        # including null, before compact IRI or @vocab fallback.
-        iri = self._term_iri(source, expr)
-        if iri is not UNDEF:
-            return iri
+        def term_spec(key: str) -> tuple[bool, Any, bool, Any]:
+            dfn = source[key]
+            if isinstance(dfn, str):
+                if not self._accept_term(dfn):
+                    return False, UNDEF, False, UNDEF
+                return True, dfn, dfn == key, UNDEF
+            if isinstance(dfn, dict):
+                coercion = dfn.get(TYPE, UNDEF)
+                type_expr: Any = (
+                    coercion
+                    if isinstance(coercion, str)
+                    and coercion not in _TYPE_KEYWORDS
+                    and not _KEYWORD_FORM.fullmatch(coercion)
+                    else UNDEF
+                )
+                rev = dfn.get(REV)
+                if rev:
+                    return True, rev, False, type_expr
+                if ID in dfn:
+                    idref = dfn[ID]
+                    if idref is None:
+                        return False, None, False, type_expr
+                    return True, idref, idref == key, type_expr
+                if ":" in key:
+                    return True, key, True, type_expr
+                return (
+                    False,
+                    (self.vocab + key if self.vocab else None),
+                    False,
+                    type_expr,
+                )
+            return False, None, False, UNDEF
 
-        is_term, pfx, local = self._prep_expand(expr)
-        if pfx == "_":
-            # A blank node identifier (IRI Expansion, step 6.2).
-            return expr
-        if pfx:
-            prefix_iri = self._get_prefix_iri(source, pfx)
-            if prefix_iri is not None:
-                return prefix_iri + local
-            if pfx + ":" == self.vocab or not self.vocab or _SCHEME.match(expr):
-                return expr
-            # Neither a compact IRI nor an absolute IRI, such as "/a/:b" or "1a:b"
-            # (IRI Expansion, step 7).
-            return self.vocab + expr
-        if not is_term:
-            if expr.startswith(":") and self.vocab:
-                return self.vocab + expr
-            return expr
-        return self.vocab + expr if self.vocab else expr
+        stack: list[list[Any]] = []
+        pending: tuple[Any, bool] | None = (expr, term_name)
+        result: Any = None
+
+        while True:
+            if pending is not None:
+                p_expr, p_own = pending
+                pending = None
+                done, imm, dep, suffix, check_pfx = plan_expr(p_expr, p_own)
+                if done:
+                    result = imm
+                else:
+                    assert dep is not None
+                    if dep in resolved:
+                        dep_val = resolved[dep]
+                        if suffix is None:
+                            result = dep_val if dep_val is not UNDEF else None
+                        elif check_pfx:
+                            result = (
+                                dep_val + suffix
+                                if isinstance(dep_val, str)
+                                and prefix_allowed(dep, dep_val)
+                                else imm
+                            )
+                        elif isinstance(dep_val, str):
+                            result = dep_val + suffix
+                        else:
+                            result = imm
+                    else:
+                        if dep in in_progress:
+                            raise CYCLIC_IRI_MAPPING
+                        in_progress.add(dep)
+                        stack.append(["combine", dep, imm, suffix, check_pfx])
+                        has_id, id_e, id_own, type_e = term_spec(dep)
+                        if has_id:
+                            stack.append(["term_id", dep, type_e])
+                            pending = (id_e, id_own)
+                        elif type_e is not UNDEF:
+                            stack.append(["term_type", dep, id_e])
+                            pending = (type_e, False)
+                        else:
+                            in_progress.remove(dep)
+                            resolved[dep] = id_e
+                            result = id_e
+                        continue
+
+            if not stack:
+                return result if result is not UNDEF else None
+
+            frame = stack.pop()
+            kind = frame[0]
+            if kind == "combine":
+                _, dep_name, fallback, suffix, check_pfx = frame
+                if suffix is None:
+                    if result is UNDEF:
+                        # Unaccepted string term definition acts as absent (UNDEF):
+                        # fall back to compact IRI / @vocab expansion on dep_name.
+                        is_t, pfx2, loc2 = self._prep_expand(dep_name)
+                        if pfx2 == "_":
+                            result = dep_name
+                        elif not pfx2 and is_t and self.vocab:
+                            result = self.vocab + dep_name
+                        else:
+                            result = dep_name
+                elif check_pfx:
+                    result = (
+                        result + suffix
+                        if prefix_allowed(dep_name, result)
+                        else fallback
+                    )
+                elif isinstance(result, str):
+                    result = result + suffix
+                else:
+                    result = fallback
+            elif kind == "term_id":
+                _, key, type_e = frame
+                id_val = result
+                if type_e is not UNDEF:
+                    stack.append(["term_type", key, id_val])
+                    pending = (type_e, False)
+                else:
+                    in_progress.remove(key)
+                    resolved[key] = id_val
+                    result = id_val
+            elif kind == "term_type":
+                _, key, id_val = frame
+                in_progress.remove(key)
+                resolved[key] = id_val
+                result = id_val
 
     def _prep_expand(self, expr: str) -> tuple[bool, str | None, str]:
         if ":" not in expr:
@@ -995,56 +1148,6 @@ class Context:
             return False, pfx, local
         else:
             return False, None, expr
-
-    def _get_prefix_iri(self, source: dict[str, Any], pfx: str) -> str | None:
-        if pfx not in source:
-            term = self.terms.get(pfx)
-            if term is None or not isinstance(term.id, str) or term.id in KEYWORDS:
-                return None
-            if term.prefix or (self.version < 1.1 and _may_be_prefix(pfx)):
-                return term.id
-            return None
-        if pfx in KEYWORDS:
-            return None
-        iri = self._term_iri(source, pfx)
-        if not isinstance(iri, str) or iri in KEYWORDS:
-            return None
-        if self.version < 1.1:
-            return iri if _may_be_prefix(pfx) else None
-        dfn = source[pfx]
-        if isinstance(dfn, str):
-            return iri if _is_simple_prefix(pfx, iri) else None
-        if isinstance(dfn, dict) and not dfn.get(REV) and dfn.get(PREFIX) is True:
-            return iri if _may_be_prefix(pfx) else None
-        return None
-
-    def _term_iri(self, source: dict[str, Any], key: str) -> str | Defined | None:
-        if key in KEYWORDS or key not in source:
-            term = self.terms.get(key)
-            return term.id if term is not None else UNDEF
-        if not self._accept_term(key):
-            return UNDEF
-        if key in self._defining:
-            raise CYCLIC_IRI_MAPPING
-
-        dfn = source[key]
-        if isinstance(dfn, str):
-            if not self._accept_term(dfn):
-                return UNDEF
-            return self._expand_term_iri(source, key, dfn, term_name=dfn == key)
-        if isinstance(dfn, dict):
-            rev = dfn.get(REV)
-            if rev:
-                return self._expand_term_iri(source, key, rev)
-            if ID in dfn:
-                idref = dfn[ID]
-                if idref is None:
-                    return None
-                return self._expand_term_iri(source, key, idref, term_name=idref == key)
-            if ":" in key:
-                return self._expand_term_iri(source, key, key, term_name=True)
-            return self.vocab + key if self.vocab else None
-        return None
 
     def _term_dict(
         self,
@@ -1120,7 +1223,10 @@ class Context:
         serialized to JSON.
 
         Returns:
-            a dictionary representation of the context.
+            a dictionary representation of the context. Null-mapped terms whose
+            name equals another term's ``@id`` or ``@type`` IRI are omitted
+            because a single JSON-LD context map cannot declare both without
+            expanding the active term to ``null`` (IRI Expansion, step 3).
         """
         r: dict[str, Any] = {}
         if self._version_entry:
