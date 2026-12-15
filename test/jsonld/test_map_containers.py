@@ -253,7 +253,7 @@ def test_language_map_skips_null_items() -> None:
 def test_serializer_writes_node_references_under_type_map_term() -> None:
     """A term with an ``@type`` container and no type mapping has the type
     mapping ``@id`` (JSON-LD 1.1 Processing Algorithms and API, section
-    4.2.2, step 21.4.1), so a string under it is an IRI, not a literal."""
+    4.2.2, step 19.4.1), so a string under it is an IRI, not a literal."""
     g = Graph()
     g.add((EX.team, EX.members, EX.bob))
     g.add((EX.team, EX.members, Literal("Carol")))
@@ -332,7 +332,7 @@ def test_serializer_skips_map_container_term(
     or value object under ``@index``, ``@id`` or ``@type`` as that map, any
     value under ``@graph`` alone as a graph object, and a string under
     ``@type`` as an IRI (JSON-LD 1.1 Processing Algorithms and API, section
-    5.1.2, steps 13.8 and 13.12, and section 4.2.2, step 21.4.1). The value
+    5.1.2, steps 13.8 and 13.12, and section 4.2.2, step 19.4.1). The value
     goes under the property IRI instead.
     """
     g = Graph()
@@ -352,7 +352,7 @@ def test_serializer_skips_map_container_term(
         ({"@container": "@index", "@type": "@id"}, _iri),
         ({"@container": "@type", "@type": "@id"}, _described_bnode),
         # A term with an @type container has the type mapping @id (4.2.2,
-        # step 21.4.1).
+        # step 19.4.1).
         ({"@container": "@type"}, _iri),
         ({"@container": "@type"}, _described_bnode),
         ({"@container": "@id", "@type": str(XSD.date)}, _date),

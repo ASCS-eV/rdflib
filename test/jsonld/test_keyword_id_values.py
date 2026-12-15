@@ -278,3 +278,114 @@ def test_keyword_list_member_keeps_an_empty_cell() -> None:
         Literal("b"),
     ]
     assert cells[-1] == RDF.nil
+
+
+@pytest.mark.parametrize("skolemize", [False, True])
+def test_compact_iri_with_blank_node_prefix_shares_blank_node(skolemize: bool) -> None:
+    doc = {
+        "@context": {
+            "b": "_:",
+            "p": {"@id": "http://example.org/p", "@type": "@id"},
+        },
+        "@graph": [
+            {"@id": "http://example.org/s", "p": "b:o"},
+            {"@id": "_:o", "http://example.org/q": "found"},
+        ],
+    }
+    g = Graph().parse(data=json.dumps(doc), format="json-ld", skolemize=skolemize)
+    (obj,) = g.objects(URIRef("http://example.org/s"), URIRef("http://example.org/p"))
+    if not skolemize:
+        assert isinstance(obj, BNode)
+    assert list(g.objects(obj, URIRef("http://example.org/q"))) == [Literal("found")]
+
+
+@pytest.mark.parametrize(
+    ("context", "prop", "value"),
+    [
+        pytest.param(
+            {"p": {"@id": "http://example.org/p", "@type": "@vocab"}},
+            "p",
+            "@foo",
+            id="vocab-prop-keyword-form-no-vocab",
+        ),
+        pytest.param(
+            {
+                "@vocab": "http://vocab.example/",
+                "p": {"@id": "http://example.org/p", "@type": "@vocab"},
+            },
+            "p",
+            "@foo",
+            id="vocab-prop-keyword-form-with-vocab",
+        ),
+        pytest.param(
+            {"p": {"@id": "http://example.org/p", "@type": "@vocab"}},
+            "p",
+            "@type",
+            id="vocab-prop-keyword-no-vocab",
+        ),
+        pytest.param(
+            {
+                "@vocab": "http://vocab.example/",
+                "p": {"@id": "http://example.org/p", "@type": "@vocab"},
+            },
+            "p",
+            "@type",
+            id="vocab-prop-keyword-with-vocab",
+        ),
+        pytest.param(
+            {
+                "x": None,
+                "p": {"@id": "http://example.org/p", "@type": "@vocab"},
+            },
+            "p",
+            "x",
+            id="vocab-prop-null-term",
+        ),
+        pytest.param(
+            {"@vocab": "http://vocab.example/", "T": None},
+            "@type",
+            "T",
+            id="node-type-null-term",
+        ),
+        pytest.param(
+            {"@vocab": "http://vocab.example/"},
+            "@type",
+            "@foo",
+            id="node-type-keyword-form",
+        ),
+        pytest.param(
+            {"@vocab": "http://vocab.example/"},
+            "@type",
+            "@id",
+            id="node-type-keyword",
+        ),
+    ],
+)
+def test_vocab_coercion_drops_keywords_keyword_forms_and_null_terms(
+    context: dict[str, Any], prop: str, value: str
+) -> None:
+    """JSON-LD 1.1 API 5.3.2 step 2 and 5.2.2 steps 1, 2, 4, 5."""
+    doc = {"@context": context, "@id": "http://example.org/s", prop: value}
+    g = Graph().parse(
+        data=json.dumps(doc), format="json-ld", base="http://example.org/doc"
+    )
+    assert len(g) == 0
+
+
+def test_vocab_coercion_resolves_non_keyword_at_string() -> None:
+    """'@1' is not keyword-shaped and resolves under @type: @vocab."""
+    doc = {
+        "@context": {"p": {"@id": "http://example.org/p", "@type": "@vocab"}},
+        "@id": "http://example.org/s",
+        "p": "@1",
+    }
+    g = Graph().parse(
+        data=json.dumps(doc), format="json-ld", base="http://example.org/doc"
+    )
+    assert list(g) == [
+        (
+            URIRef("http://example.org/s"),
+            URIRef("http://example.org/p"),
+            URIRef("http://example.org/@1"),
+        )
+    ]

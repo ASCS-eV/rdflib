@@ -190,7 +190,7 @@ def test_a_term_defined_as_null_as_datatype_is_ignored(
 
 def test_a_relative_type_mapping_is_not_resolved_against_the_base() -> None:
     # Create Term Definition expands a type mapping without the base (step
-    # 13.2), so a relative @type mapping is an invalid type mapping error.
+    # 12.2), so a relative @type mapping is an invalid type mapping error.
     data = {"@context": {"p": {"@id": str(P), "@type": "dt"}}, "@id": str(S), "p": "v"}
     with pytest.raises(errors.JSONLDException, match="^invalid type mapping$"):
         Graph().parse(data=json.dumps(data), format="json-ld", base=BASE)

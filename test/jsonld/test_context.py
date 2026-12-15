@@ -2487,7 +2487,7 @@ def test_chained_remote_contexts_resolve_against_remote_context_url(
 
 
 def test_mutual_type_mapping_cycle_is_a_cyclic_iri_mapping() -> None:
-    """Create Term Definition steps 1, 20, 27: mutual @type references cycle."""
+    """Create Term Definition steps 1, 12.2, 28: mutual @type references cycle."""
     source = {
         "a": {"@id": "http://example.org/a", "@type": "b"},
         "b": {"@id": "http://example.org/b", "@type": "a"},

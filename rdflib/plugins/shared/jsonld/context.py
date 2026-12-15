@@ -393,7 +393,7 @@ class Context:
             container_set = set()
 
         if TYPE in container_set and coercion is UNDEF:
-            # Create Term Definition (JSON-LD 1.1 API 4.2.2) step 21.4.1
+            # Create Term Definition (JSON-LD 1.1 API 4.2.2) step 19.4.1
             coercion = ID
 
         term = Term(
@@ -499,6 +499,11 @@ class Context:
 
     def expand(self, term_curie_or_iri: Any, use_vocab: bool = True) -> Optional[str]:
         if not isinstance(term_curie_or_iri, str):
+            return term_curie_or_iri
+
+        # IRI Expansion (JSON-LD 1.1 API, section 5.2.2, step 1): keywords
+        # return as-is and are never concatenated with @vocab or @base.
+        if term_curie_or_iri in KEYWORDS:
             return term_curie_or_iri
 
         if not self._accept_term(term_curie_or_iri):
@@ -1365,5 +1370,5 @@ class Term(NamedTuple):
     #: See https://www.w3.org/TR/json-ld11/#property-nesting (§4.4)
     nest: str | Defined = UNDEF
     #: Base URL of the context document that defined this term, used to resolve
-    #: relative URLs inside its scoped @context (Create Term Definition, step 23.3).
+    #: relative URLs inside its scoped @context (Create Term Definition, step 21.4).
     base: str | None = None

@@ -353,7 +353,7 @@ def test_relative_scoped_context_url_resolves_against_defining_context(
     tmp_path: Path,
 ) -> None:
     """A relative scoped @context URL resolves against the context that defined
-    the term, not the document base (Create Term Definition, step 23.3)."""
+    the term, not the document base (Create Term Definition, step 21.4)."""
     contexts = tmp_path / "contexts"
     contexts.mkdir()
     (contexts / "sub.jsonld").write_text(
