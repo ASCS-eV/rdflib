@@ -25,6 +25,7 @@ from rdflib.plugins.shared.jsonld import util
 
 EX = Namespace("http://example.org/")
 
+
 @pytest.fixture
 def json_writer() -> None:
     """rdf:JSON literals are written by _json_lexical, independent of orjson."""
