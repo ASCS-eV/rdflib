@@ -25,26 +25,9 @@ from rdflib.plugins.shared.jsonld import util
 
 EX = Namespace("http://example.org/")
 
-JSON_WRITERS = [
-    pytest.param(
-        True,
-        id="orjson",
-        marks=pytest.mark.skipif(not util._HAS_ORJSON, reason="needs orjson"),
-    ),
-    pytest.param(False, id="json"),
-]
-
-
-@pytest.fixture(params=JSON_WRITERS)
-def json_writer(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Write rdf:JSON literals with orjson or with the json module.
-
-    JSON text is always read with the json module, so only this writer
-    depends on orjson.
-    """
-    monkeypatch.setattr(jsonld_parser, "_HAS_ORJSON", request.param)
+@pytest.fixture
+def json_writer() -> None:
+    """rdf:JSON literals are written by _json_lexical, independent of orjson."""
 
 
 def _doc(value: str) -> str:
