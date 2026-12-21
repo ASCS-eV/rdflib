@@ -472,6 +472,9 @@ class Context:
 
     def resolve(self, curie_or_iri: str) -> str:
         iri = self.expand(curie_or_iri, False)
+        # A keyword alias expands to its keyword, which is not a reference.
+        if iri is not None and iri in KEYWORDS:
+            return iri
         # type error: Argument 1 to "isblank" of "Context" has incompatible type "Optional[str]"; expected "str"
         if self.isblank(iri):  # type: ignore[arg-type]
             # type error: Incompatible return value type (got "Optional[str]", expected "str")
@@ -493,13 +496,19 @@ class Context:
         if not isinstance(term_curie_or_iri, str):
             return term_curie_or_iri
 
+        # IRI Expansion (JSON-LD 1.1 API, section 5.2.2, step 1): keywords
+        # return as-is and are never concatenated with @vocab or @base.
+        if term_curie_or_iri in KEYWORDS:
+            return term_curie_or_iri
+
         if not self._accept_term(term_curie_or_iri):
             return ""
 
-        if use_vocab:
-            term = self.terms.get(term_curie_or_iri)
-            if term:
-                return term.id
+        term = self.terms.get(term_curie_or_iri)
+        # A term that is an alias of a keyword gives that keyword also without
+        # vocab (JSON-LD 1.1 API, IRI Expansion, step 4).
+        if term and (use_vocab or term.id in KEYWORDS):
+            return term.id
 
         is_term, pfx, local = self._prep_expand(term_curie_or_iri)
         if pfx == "_":
@@ -890,7 +899,11 @@ class Context:
             )
         else:
             if isinstance(dfn, str):
-                if not self._accept_term(dfn):
+                if (
+                    self.version >= 1.1
+                    and _KEYWORD_FORM.fullmatch(dfn)
+                    and dfn not in KEYWORDS
+                ):
                     return
                 idref = self._expand_term_iri(source, name, dfn, term_name=dfn == name)
             # type error: Argument 2 to "add_term" of "Context" has incompatible type "Optional[str]"; expected "str"
@@ -901,12 +914,13 @@ class Context:
                 override_protected=override_protected,
             )
 
+        accepted = self.terms.get(name)
+        accepted_id = accepted.id if accepted is not None else None
         for v in self._alias.values():
             if name in v:
                 v.remove(name)
-        term = self.terms.get(name)
-        if term and term.id in NODE_KEYS:
-            self._alias.setdefault(term.id, []).append(name)
+        if accepted_id in KEYWORDS:
+            self._alias.setdefault(accepted_id, []).append(name)
 
     def _expand_term_iri(
         self,
